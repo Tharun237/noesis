@@ -5,7 +5,7 @@ import { leaveCover, arriveCover, coverInFlight } from '../lib/coverflight.js'
 import { T, label } from '../theme.js'
 import { useStore } from '../lib/store.js'
 import { ui, go, goBack, openSheet, tab as showTab } from '../lib/nav.js'
-import { library, loadDoc, docDuration, reprocess, readiness, kickVoice, pauseTranslation, resumeTranslation, fetchOriginal, originals, keyWaitOf } from '../lib/library.js'
+import { library, loadDoc, docDuration, reprocess, readiness, kickVoice, pauseTranslation, resumeTranslation, fetchOriginal, originals, keyWaitOf, clearHold } from '../lib/library.js'
 import { account, syncState } from '../lib/sync.js'
 import { player, open as openPlayer, seekTo, timeline, audioClock, play, pause, nextSentence, prevSentence, setRate, startNow } from '../lib/player.js'
 import { toggleMark, setMarkNote, keepTrial } from '../lib/library.js'
@@ -761,6 +761,9 @@ function Preparing({ d, doc, pos }) {
       {/* A long translation is the customer's to stop: a book takes minutes on a phone, and it is their battery. */}
       {translating && <div><Button icon="pause" onClick={() => pauseTranslation(d.id)}>Pause</Button></div>}
       {d.status === 'paused' && <div><Button kind="primary" icon="play" onClick={() => resumeTranslation(d.id)}>Resume</Button></div>}
+      {keyWait && (
+        <div><Button icon="refresh" onClick={() => clearHold(d.id)}>Retry now</Button></div>
+      )}
       {failed && !voiceOff && (
         <div><Button icon="refresh" onClick={() => loadEngine(engVoice).then(kickVoice).catch(() => {})}>Retry</Button></div>
       )}

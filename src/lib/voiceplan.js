@@ -116,9 +116,14 @@ export const ceilingOf = service => settings.get().servicePlans?.[service]?.cap
 const GAP_LEAST = 400
 const GAP_MOST = 30_000
 const GAP_START = 1600
+const GAP_STALE_MS = 6 * 3600 * 1000 // a rate-limit pause learnt hours ago must not stall a fresh session
 const gaps = new Map()
 export function gapOf(service) {
-  if (!gaps.has(service)) gaps.set(service, settings.get().servicePlans?.[service]?.gap || GAP_START)
+  if (!gaps.has(service)) {
+    const p = settings.get().servicePlans?.[service]
+    const fresh = p?.gap > 0 && p?.gapAt > 0 && Date.now() - p.gapAt < GAP_STALE_MS
+    gaps.set(service, fresh ? p.gap : GAP_START)
+  }
   return gaps.get(service)
 }
 export function paced(service, answer, retryAfterMs = 0) {
@@ -128,7 +133,7 @@ export function paced(service, answer, retryAfterMs = 0) {
   gaps.set(service, Math.round(g))
   if (answer === 'limited' || Math.random() < 0.05) { // written down now and then: where to start next time
     const all = { ...(settings.get().servicePlans || {}) }
-    all[service] = { ...(all[service] || {}), gap: Math.round(g) }
+    all[service] = { ...(all[service] || {}), gap: Math.round(g), gapAt: Date.now() }
     settings.set({ servicePlans: all })
   }
   return g

@@ -82,3 +82,12 @@ test('a refusal shorter than what the service already took never shrinks the run
   tooLong('nv2', 2400) // longer than anything taken: that one is a length
   assert.equal(ceilingOf('nv2'), 1680)
 })
+
+test('a stale rate-limit gap from an older session resets instead of stalling every request for 30 s', () => {
+  settings.set({ servicePlans: { gm_stale: { gap: 30_000 } } }) // missing gapAt (legacy October entry)
+  assert.equal(gapOf('gm_stale'), 1600)
+  settings.set({ servicePlans: { gm_old: { gap: 30_000, gapAt: Date.now() - 7 * 3600 * 1000 } } })
+  assert.equal(gapOf('gm_old'), 1600)
+  settings.set({ servicePlans: { gm_fresh: { gap: 9_000, gapAt: Date.now() } } })
+  assert.equal(gapOf('gm_fresh'), 9_000)
+})

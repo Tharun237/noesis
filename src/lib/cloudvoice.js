@@ -200,6 +200,43 @@ export function baseVoices(listReply) {
 
 const DAY = 24 * 60 * 60 * 1000
 
+// A speech-service outage must release the generation queue, not retry inside it for minutes.
+// Keep the book's text/audio intact and let library.js schedule another attempt.
+let nvFails = 0 // consecutive NVIDIA 5xx/timeouts: back off 30s -> 60s -> 120s -> 240s -> 300s
+export const resetNvidiaCooldown = () => { nvFails = 0 }
+const nvidiaCooldownMs = () => Math.min(300_000, 30_000 * 2 ** Math.min(nvFails, 4))
+const nvidiaUnavailable = (status, count = false) => {
+  const ms = nvidiaCooldownMs()
+  if (count) nvFails++
+  return Object.assign(new Error(
+    'NVIDIA is not responding. Retrying shortly. Audio already saved on this device still plays.',
+  ), { status, retryAfterMs: ms, until: Date.now() + ms, providerUnavailable: true })
+}
+
+async function boundedFetch(url, init = {}, onTimeout) {
+  const controller = new AbortController()
+  let timedOut = false
+  const abort = () => controller.abort(init.signal.reason)
+  if (init.signal?.aborted) abort()
+  else init.signal?.addEventListener('abort', abort, { once: true })
+  const timer = setTimeout(() => { timedOut = true; controller.abort() }, 60_000)
+  try {
+    const res = await fetch(url, { ...init, signal: controller.signal })
+    // Bound the response body as well: headers alone are not playable audio.
+    const body = await res.arrayBuffer()
+    return { res, body }
+  } catch (e) {
+    if (init.signal?.aborted) throw init.signal.reason || e
+    if (timedOut) throw onTimeout()
+    throw e
+  } finally {
+    clearTimeout(timer)
+    init.signal?.removeEventListener('abort', abort)
+  }
+}
+
+const nvidiaFetch = (path, init = {}) => boundedFetch('/api/nvidia-tts/' + path, init, () => nvidiaUnavailable(504, true))
+
 // GET /api/nvidia-tts/list_voices with the saved NVIDIA key; stores the result in settings.
 export async function loadCloudVoices({ force = false } = {}) {
   const key = String(settings.get().nvidiaKey || '').trim()
@@ -208,13 +245,14 @@ export async function loadCloudVoices({ force = false } = {}) {
   if (!force && s.nvidiaVoicesAt && Date.now() - s.nvidiaVoicesAt < DAY && Object.keys(s.nvidiaVoices || {}).length) {
     return s.nvidiaVoices
   }
-  const res = await fetch('/api/nvidia-tts/list_voices', { headers: { authorization: `Bearer ${key}` } })
+  const { res, body } = await nvidiaFetch('list_voices', { headers: { authorization: `Bearer ${key}` } })
   if (!res.ok) {
+    if (res.status >= 500) throw nvidiaUnavailable(res.status)
     if (res.status === 401 || res.status === 403) throw Object.assign(new Error('NVIDIA did not accept the key. Check it in Settings.'), { status: res.status })
-    const detail = await res.text().catch(() => '')
+    const detail = new TextDecoder().decode(body)
     throw Object.assign(new Error(detail.trim().slice(0, 200) || `NVIDIA error ${res.status}`), { status: res.status })
   }
-  const voices = baseVoices(await res.json().catch(() => ({})))
+  const voices = baseVoices(JSON.parse(new TextDecoder().decode(body)))
   settings.set({ nvidiaVoices: voices, nvidiaVoicesAt: Date.now() })
   return voices
 }
@@ -250,8 +288,9 @@ function waitOnline(signal) {
 
 // One sentence → { pcm, rate }. Picks the provider from the prefix: `nv:` is the NVIDIA relay
 // (multipart POST, 1.6 s spacing); `oa:` is the customer's own service (JSON POST straight from
-// the browser, no spacing imposed — its limits are unknown). Retry/offline logic is shared:
-// 429 and 5xx wait and retry with `onRetry(seconds)`; a network failure or `navigator.onLine === false`
+// the browser, no spacing imposed — its limits are unknown). A 429 waits and retries with `onRetry(seconds)`;
+// NVIDIA 5xx/timeouts release the queue for other books, with a provider message and a later retry.
+// A network failure or `navigator.onLine === false`
 // reports `onRetry('offline')` and waits; a browser block (fetch TypeError while online) reports the
 // pre-worded 'Couldn't reach …' message for the stage. 401/403/404 throw a sentence the customer can act on.
 export async function cloudSynthesize(text, voiceId, { signal, onRetry } = {}) {
@@ -303,9 +342,9 @@ export async function cloudSynthesize(text, voiceId, { signal, onRetry } = {}) {
     form.append('voice', full)
     form.append('encoding', 'LINEAR_PCM')
     form.append('sample_rate_hz', '22050')
-    let res
+    let res, body
     try {
-      res = await fetch('/api/nvidia-tts/synthesize', { method: 'POST', headers: { authorization: `Bearer ${key}` }, body: form, signal })
+      ;({ res, body } = await nvidiaFetch('synthesize', { method: 'POST', headers: { authorization: `Bearer ${key}` }, body: form, signal }))
     } catch (e) {
       if (signal?.aborted) throw e
       if (e instanceof TypeError || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
@@ -316,17 +355,25 @@ export async function cloudSynthesize(text, voiceId, { signal, onRetry } = {}) {
       throw e
     }
     if (res.ok) {
+      nvFails = 0
       onRetry?.(null)
       paced('nvidia', 'ok')
       countUse('voice', 'made')
-      return parseWav(await res.arrayBuffer())
+      return parseWav(body)
     }
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       onRetry?.('offline')
       await waitOnline(signal)
       continue
     }
-    if ((res.status === 429 || res.status >= 500) && attempt < 8) {
+    if (res.status >= 500) {
+      countUse('voice', 'failed')
+      const e = nvidiaUnavailable(res.status, true)
+      e.retryAfterMs = Math.max(e.retryAfterMs, (+res.headers.get('retry-after') || 0) * 1000)
+      e.until = Date.now() + e.retryAfterMs
+      throw e
+    }
+    if (res.status === 429 && attempt < 8) {
       const told = (+res.headers.get('retry-after') || 0) * 1000 // the service's own word on how long, when it gives one
       const ms = Math.max(retryMs(attempt), told)
       if (res.status === 429) paced('nvidia', 'limited', told) // and asked less often from now on
@@ -336,7 +383,7 @@ export async function cloudSynthesize(text, voiceId, { signal, onRetry } = {}) {
       continue
     }
     if (res.status === 401 || res.status === 403) throw Object.assign(new Error('NVIDIA did not accept the key. Check it in Settings.'), { status: res.status })
-    const detail = await res.text().catch(() => '')
+    const detail = new TextDecoder().decode(body)
     throw Object.assign(new Error(detail.trim().slice(0, 300) || `NVIDIA error ${res.status}`), { status: res.status })
   }
 }
@@ -359,15 +406,20 @@ export const rankSpeechModels = names => [...names].sort((a, b) => {
   const cost = n => (/lite/.test(n) ? 2 : 0) + (/pro/.test(n) ? 1 : 0) + (/preview/.test(n) ? 0.5 : 0)
   return ver(b) - ver(a) || cost(a) - cost(b) || a.localeCompare(b)
 })
+const geminiUnavailable = status => Object.assign(
+  new Error('Gemini is not responding. Retrying shortly. Audio already saved on this device still plays.'),
+  { status, retryAfterMs: 30_000, until: Date.now() + 30_000, providerUnavailable: true },
+)
+const geminiFetch = (url, init = {}) => boundedFetch(url, init, () => geminiUnavailable(504))
 async function geminiModels(key, signal) {
   const plan = gmPlan()
-  if (plan.models?.length && Date.now() - (plan.listedAt || 0) < DAY) return plan.models
+  if (plan.models?.length && Date.now() - (plan.listedAt || 0) < DAY) return rankSpeechModels(plan.models)
   const found = []
   let token
   do {
-    const res = await fetch(`${GM_LIST}?pageSize=200${token ? '&pageToken=' + token : ''}`, { headers: { 'x-goog-api-key': key }, signal })
-    if (!res.ok) { if (plan.models?.length) return plan.models; throw Object.assign(new Error(res.status === 400 || res.status === 403 ? 'Gemini did not accept the key. Check it in Settings → AI.' : `Gemini error ${res.status}`), { status: res.status === 400 || res.status === 403 ? 401 : res.status }) }
-    const out = await res.json()
+    const { res, body } = await geminiFetch(`${GM_LIST}?pageSize=200${token ? '&pageToken=' + token : ''}`, { headers: { 'x-goog-api-key': key }, signal })
+    if (!res.ok) { if (plan.models?.length) return rankSpeechModels(plan.models); throw Object.assign(new Error(res.status === 400 || res.status === 403 ? 'Gemini did not accept the key. Check it in Settings → AI.' : `Gemini error ${res.status}`), { status: res.status === 400 || res.status === 403 ? 401 : res.status }) }
+    const out = JSON.parse(new TextDecoder().decode(body))
     for (const m of out.models || []) if (/-tts/.test(m.name) && (m.supportedGenerationMethods || []).includes('generateContent')) found.push(m.name.replace(/^models\//, ''))
     token = out.nextPageToken
   } while (token)
@@ -384,17 +436,20 @@ export async function geminiSpeech(text, voice, { signal } = {}) {
   const spent = gmPlan().spent || {} // model → when its daily allowance comes back
   const fresh = listed.filter(m => !(spent[m] > Date.now()))
   if (!fresh.length) throw dailySpent(Math.min(...listed.map(m => spent[m] || Infinity)))
-  const models = learnt && fresh.includes(learnt) ? [learnt, ...fresh.filter(m => m !== learnt)] : fresh
+  // Always follow ranked order so a newer release (e.g. 3.8-flash-tts) is never trapped behind an older preview.
   let last = null
-  for (const model of models) {
-    const res = await fetch(GM_URL, {
+  for (let idx = 0; idx < fresh.length; idx++) {
+    const model = fresh[idx]
+    const { res, body: raw } = await geminiFetch(GM_URL, {
       method: 'POST', signal,
       headers: { 'x-goog-api-key': key, 'content-type': 'application/json' },
       body: JSON.stringify({ model, input: [{ type: 'user_input', content: [{ type: 'text', text: String(text) }] }], response_format: { type: 'audio' }, generation_config: { speech_config: [{ voice }] } }),
     })
-    if (res.status === 404) { last = res; continue } // this model is not for this key, or retired: the next
+    if (res.status === 404) { last ||= res; continue } // this model is not for this key, or retired: the next
+    const rawText = new TextDecoder().decode(raw)
     if (!res.ok) {
-      const got = await res.json().catch(() => ({}))
+      let got = {}
+      try { got = JSON.parse(rawText) } catch { /* non-JSON error body */ }
       const err = (Array.isArray(got) ? got[0] : got)?.error || {} // this endpoint answers with a list: [{ error }]
       const msg = String(err.message || '')
       // Google says which limit and when it comes back: "limit: 10 requests per day on Free Tier. Please retry in
@@ -405,6 +460,12 @@ export async function geminiSpeech(text, voice, { signal } = {}) {
         last = res
         continue
       }
+      // Gemini preview TTS sometimes returns 400 "Model tried to generate text, but it should only be used for TTS"
+      // on short text while newer TTS models succeed: try the next speech model before giving up on the sentence.
+      if (res.status === 400 && /only be used for tts|tried to generate text/i.test(msg) && !/api key/i.test(msg)) {
+        last = Object.assign(new Error(msg), { status: 400 })
+        continue
+      }
       // A voice name Google no longer knows: dropped from the list (the names come from its documentation; there is
       // no list to read), and said as a voice that is not available, so the book asks for another
       if (res.status === 400 && /voice/i.test(msg) && !/api key/i.test(msg)) {
@@ -413,11 +474,20 @@ export async function geminiSpeech(text, voice, { signal } = {}) {
       }
       // Gemini refuses a wrong key with 400 (reason API_KEY_INVALID): that is the key, not this sentence
       if ((res.status === 400 || res.status === 403) && ((err.details || []).some(x => /API_KEY/.test(x.reason || '')) || /api key/i.test(msg))) throw Object.assign(new Error('Gemini did not accept the key. Check it in Settings → AI.'), { status: 401 })
-      throw Object.assign(new Error(msg || `Gemini error ${res.status}`), { status: res.status, retryAfter: (+res.headers.get('retry-after') || 0) * 1000 })
+      if (res.status >= 500) {
+        const ms = Math.max(30_000, (+res.headers.get('retry-after') || 0) * 1000)
+        last = Object.assign(geminiUnavailable(res.status), { retryAfterMs: ms, until: Date.now() + ms })
+        continue
+      }
+      const retryAfter = Math.max((+res.headers.get('retry-after') || 0) * 1000, retryIn(msg, 0))
+      throw Object.assign(new Error(msg || `Gemini error ${res.status}`), { status: res.status, retryAfter })
     }
-    const body = await res.json()
+    const body = JSON.parse(rawText)
     const audio = (body.steps || []).filter(x => x.type === 'model_output').flatMap(x => x.content || []).filter(c => c.type === 'audio').pop()
-    if (!audio?.data) throw Object.assign(new Error('Gemini gave no audio for this text.'), { status: 400 })
+    if (!audio?.data) {
+      last = Object.assign(new Error('Gemini gave no audio for this text.'), { status: 400 })
+      continue
+    }
     if (learnt !== model) setGmPlan({ model })
     const bin = atob(audio.data)
     const bytes = new Uint8Array(bin.length)
@@ -425,6 +495,7 @@ export async function geminiSpeech(text, voice, { signal } = {}) {
     return parseWav(bytes.buffer)
   }
   if (last?.status === 429) throw dailySpent(Math.min(...listed.map(m => gmPlan().spent?.[m] || Infinity)))
+  if (last instanceof Error) throw last
   throw Object.assign(new Error('This voice is not available now.'), { status: last?.status || 404 })
 }
 

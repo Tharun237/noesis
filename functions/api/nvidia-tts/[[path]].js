@@ -43,7 +43,10 @@ export async function handleNvidiaTts(request) {
   }
   return new Response(up.body, {
     status: up.status,
-    headers: { 'content-type': up.headers.get('content-type') || 'application/json', 'cache-control': 'no-store' },
+    headers: {
+      'content-type': up.headers.get('content-type') || 'application/json', 'cache-control': 'no-store',
+      ...(up.headers.has('retry-after') ? { 'retry-after': up.headers.get('retry-after') } : {}),
+    },
   })
 }
 

@@ -4,12 +4,14 @@ import { T } from '../theme.js'
 import { useStore } from '../lib/store.js'
 import { go, openSheet, toast } from '../lib/nav.js'
 import { settings } from '../lib/settings.js'
-import { library, loadDoc, toggleMark } from '../lib/library.js'
+import { library, loadDoc, toggleMark, keyWaitOf } from '../lib/library.js'
 import { player, toggle, nextSentence, prevSentence, setRate, hearRate, setSleep, seekTime, timeline } from '../lib/player.js'
 import { speedLabel } from '../lib/speed.js'
 import { waitWords } from '../lib/readiness-math.js'
 import { SpeedSlider } from './SpeedSlider.jsx'
-import { useHeardVoice } from '../lib/engine.js'
+import { activeEngine, useHeardVoice } from '../lib/engine.js'
+import { engine, voiceWait } from '../lib/tts.js'
+import { voiceName } from '../lib/voices.js'
 
 const fmtWait = w => (w < 90 ? '< 2 min' : w < 3600 ? `${Math.round(w / 60)} min` : `${(w / 3600).toFixed(1)} h`)
 
@@ -41,6 +43,8 @@ export function PlayerBar({ wide, full }) {
   const goOn = useStore(player, s => s.goOn) // caught up with the voice: when it goes on
   const waiting = useStore(player, s => s.waiting)
   const sleep = useStore(player, s => s.sleep)
+  const eng = useStore(engine)
+  const sys = useStore(settings, s => activeEngine(s) === 'system')
   const voiceLabel = useHeardVoice(d || {})
   const rate = usePace(id)
   if (!id || !d) return null
@@ -54,10 +58,21 @@ export function PlayerBar({ wide, full }) {
   const est = d.vChars <= 400
   const left = total ? fmtLeft(remaining, est) : ''
   const sleepLine = sleepText(sleep)
+  // Surface the real wait/hold/error right in the player bar (Pages view scrolls the reader card out of sight).
+  const keyWait = !sys && d.status === 'voicing' ? keyWaitOf(d.id) : null
+  const engErr = !sys && d.status === 'voicing' && eng.status === 'error' && eng.voice === d.voice
+  const vWait = !sys && d.status === 'voicing' && !engErr && eng.voice === d.voice ? voiceWait(eng) : null
+  const waitText = keyWait
+    || (engErr ? `The ${voiceName(eng.voice)} voice couldn't start` : null)
+    || (vWait ? (vWait.progress != null ? `${vWait.text} · ${Math.floor(vWait.progress * 100)}%` : vWait.text) : null)
+    || (waiting && goOn != null ? `Catching up with the voice · going on in ${waitWords(goOn)}` : null)
+    || (waiting || gate != null ? (gate != null && gateSure ? `Ready in ${fmtWait(gate)}` : 'Making the audio') : null)
+  const waitTone = keyWait || engErr ? T.danger : T.sub
+  const spin = (waiting || gate != null) && !keyWait && !engErr
 
   const scrubber = (
     <div style={{ display: 'grid', gap: 2 }}>
-      {waiting && <div style={{ fontSize: 12, color: T.sub }}>{goOn != null ? `Catching up with the voice · going on in ${waitWords(goOn)}` : 'Making the audio'}</div>}
+      {(waiting || keyWait || engErr || vWait) && waitText && <div style={{ fontSize: 12, color: waitTone, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{waitText}</div>}
       <div style={{ display: 'flex', alignItems: 'center', gap: 12, fontFamily: T.mono, fontSize: 11.5, color: T.sub }}>
       <span style={{ minWidth: 52, whiteSpace: 'nowrap', flexShrink: 0 }}>{fmtTime(elapsed)}</span>
       <ArcScrubber d={d} value={shown} max={total} disabled={!c} onChange={setDrag} onCommit={v => { if (drag !== null) { seekTime(v); setDrag(null) } }} />
@@ -66,7 +81,7 @@ export function PlayerBar({ wide, full }) {
     </div>
   )
 
-  if (!wide && !full) return <MiniPlayer d={d} progress={total ? pos / total : 0} voiceLabel={voiceLabel} gate={gate} gateSure={gateSure} goOn={goOn} waiting={waiting} left={left} sleepLine={sleepLine} />
+  if (!wide && !full) return <MiniPlayer d={d} progress={total ? pos / total : 0} voiceLabel={voiceLabel} waitText={waitText} spin={spin} left={left} sleepLine={sleepLine} />
 
   return (
     <motion.div layoutRoot {...playerEnter()}
@@ -87,9 +102,9 @@ export function PlayerBar({ wide, full }) {
             </span>
           </button>
         ) : <SpeedMenu />}
-        <Transport />
+        <Transport spin={spin} />
         <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 2 }}>
-          {wide && total > 0 && <span style={{ fontFamily: T.mono, fontSize: 12, color: T.sub, marginRight: 8, whiteSpace: 'nowrap' }}>{gate != null ? (gateSure ? `Ready in ${fmtWait(gate)}` : 'Making the audio') : left}{sleepLine ? ` · ${sleepLine}` : ''}</span>}
+          {wide && total > 0 && <span style={{ fontFamily: T.mono, fontSize: 12, color: keyWait || engErr ? T.danger : T.sub, marginRight: 8, whiteSpace: 'nowrap', maxWidth: 260, overflow: 'hidden', textOverflow: 'ellipsis' }}>{keyWait || engErr ? (keyWait ? 'Provider paused' : 'Voice failed') : vWait ? waitText : gate != null ? (gateSure ? `Ready in ${fmtWait(gate)}` : 'Making the audio') : left}{sleepLine ? ` · ${sleepLine}` : ''}</span>}
           <BookmarkButton d={d} i={i} />
           {wide && <SpeedMenu />}
           <SleepMenu />
@@ -99,13 +114,12 @@ export function PlayerBar({ wide, full }) {
   )
 }
 
-function Transport({ size = 58 }) {
+function Transport({ size = 58, spin }) {
   const playing = useStore(player, s => s.playing)
-  const waiting = useStore(player, s => s.waiting || s.gate != null)
   return (
     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 10 }}>
       <IconButton icon="prev" label="Previous sentence" onClick={prevSentence} size={46} iconSize={22} />
-      <PlayButton playing={playing} waiting={waiting} size={size} />
+      <PlayButton playing={playing} waiting={spin} size={size} />
       <IconButton icon="next" label="Next sentence" onClick={nextSentence} size={46} iconSize={22} />
     </div>
   )
@@ -208,7 +222,7 @@ function PlayerLeft() {
   return null
 }
 
-function MiniPlayer({ d, progress, voiceLabel, gate, gateSure, goOn, waiting, left, sleepLine }) {
+function MiniPlayer({ d, progress, voiceLabel, waitText, spin, left, sleepLine }) {
   return (
     <motion.div layoutRoot {...playerEnter()}
       style={{ position: 'fixed', left: 8, right: 8, bottom: `calc(env(safe-area-inset-bottom) + ${T.tabH + 6}px)`, zIndex: 31, borderRadius: T.r.lg, background: T.bg, border: `1px solid ${T.borderHi}`, overflow: 'hidden', boxShadow: '0 16px 40px rgba(0,0,0,0.9)' }}>
@@ -220,21 +234,20 @@ function MiniPlayer({ d, progress, voiceLabel, gate, gateSure, goOn, waiting, le
           <Cover d={d} w={36} h={46} />
           <span style={{ minWidth: 0, display: 'grid', gap: 2 }}>
             <span style={{ fontSize: 14, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', fontFamily: T.font }}>{d.title}</span>
-            <span style={{ fontSize: 11.5, color: T.faint, fontFamily: T.mono, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{[voiceLabel, waiting && goOn != null ? `going on in ${waitWords(goOn)}` : waiting || (gate != null && !gateSure) ? 'making the audio' : gate != null ? `ready in ${fmtWait(gate)}` : left, sleepLine].filter(Boolean).join(' · ')}</span>
+            <span style={{ fontSize: 11.5, color: T.faint, fontFamily: T.mono, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{[voiceLabel, waitText || left, sleepLine].filter(Boolean).join(' · ')}</span>
           </span>
         </button>
-        <MiniTransport />
+        <MiniTransport spin={spin} />
       </div>
     </motion.div>
   )
 }
 
-function MiniTransport() {
+function MiniTransport({ spin }) {
   const playing = useStore(player, s => s.playing)
-  const waiting = useStore(player, s => s.waiting || s.gate != null)
   return (
     <>
-      <PlayButton playing={playing} waiting={waiting} size={44} />
+      <PlayButton playing={playing} waiting={spin} size={44} />
       <IconButton icon="next" label="Next sentence" onClick={nextSentence} size={42} />
     </>
   )

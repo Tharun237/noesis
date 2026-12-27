@@ -10,7 +10,7 @@ import { runsFor, runVerdict, runChars, ceilingOf, tooLong, took, fitsPace, lear
 import { toListeningAsync, pause, cleanText } from './text.js'
 import { takeRefs, withoutEmptyRefHeading } from './citations.js'
 import { isVoice, fromKokoro, defaultVoiceFor, VOICES } from './voices.js'
-import { isCloudVoice, cloudVoiceInfo, loadCloudVoices, speaksAnyLanguage } from './cloudvoice.js'
+import { isCloudVoice, cloudVoiceInfo, loadCloudVoices, speaksAnyLanguage, resetNvidiaCooldown } from './cloudvoice.js'
 import { LANGS, detectLang, isEnglish } from './lang.js'
 import { activeEngine, hasSystemVoice } from './engine.js'
 import { waitSeconds } from './readiness-math.js'
@@ -343,17 +343,76 @@ async function healSilent(id) {
 // did: the message said "downloads when you're back online", and it never did until the app was restarted.)
 if (typeof addEventListener === 'function') addEventListener('online', () => { const e = engine.get(); if (e.status === 'error' && e.voice) loadEngine(e.voice).then(() => kickVoice()).catch(() => {}) })
 
-export const kickVoice = makeLoop(async () => {
+// Independent loops per voice service so a stalled NVIDIA/Gemini request never blocks on-device Piper
+// (Kristin/Alba) or another cloud provider. Requests within one service stay serialized to preserve pacing.
+const VOICE_SERVICES = ['device', 'nvidia', 'gemini', 'own']
+const activeVoice = new Map() // service → { id, voice, controller, startedAt, retrying }
+const updateVoicingNow = () => {
+  const p = priority()
+  let next = null
+  if (p) for (const cur of activeVoice.values()) if (cur.id === p.id) { next = p.id; break }
+  if (!next) for (const cur of activeVoice.values()) { next = cur.id; break }
+  if (library.get().voicingNow !== next) library.set({ voicingNow: next })
+}
+function cancelActive(id) {
+  for (const [service, cur] of activeVoice) {
+    if (cur.id !== id) continue
+    activeVoice.delete(service)
+    cur.controller.abort()
+  }
+  updateVoicingNow()
+}
+function maybePreempt(service) {
+  const cur = activeVoice.get(service)
+  if (!cur || service === 'device') return
+  const p = priority()
+  if (!p || p.id === cur.id) return
+  const pd = getDoc(p.id)
+  if (!pd || pd.status !== 'voicing' || pd.voice == null || serviceOf(pd.voice) !== service) return
+  if (laterOf(p.id) > Date.now() || keyWaitOf(p.id) || isVoiced(p.id, p.i)) return
+  if (cur.retrying || Date.now() - cur.startedAt > 5000) {
+    activeVoice.delete(service)
+    cur.controller.abort()
+  }
+}
+async function stepVoice(service) {
   if (activeEngine() === 'system') return false // built-in voice speaks directly; no generation, no CPU load
-  if (engine.get().status === 'error') return false // wait for a retry (which kicks)
+  if (service === 'device' && engine.get().status === 'error') return false // wait for a retry (which kicks)
   if (library.get().noRoom) return false // no room to keep audio in: wait until something is removed
-  const job = await nextVoiceJob()
-  if (!job) { if (library.get().voicingNow) library.set({ voicingNow: null }); return false }
-  await voiceOne(job.id, job.i, job.again)
+  const job = await nextVoiceJob(service)
+  if (!job) { updateVoicingNow(); return false }
+  const d = getDoc(job.id)
+  const controller = new AbortController()
+  const slot = { id: job.id, voice: d?.voice, controller, startedAt: Date.now(), retrying: false }
+  activeVoice.set(service, slot)
+  updateVoicingNow()
+  try {
+    await voiceOne(job.id, job.i, job.again, slot)
+  } finally {
+    if (activeVoice.get(service) === slot) activeVoice.delete(service)
+    updateVoicingNow()
+  }
   return true
-})
+}
+const voiceLoops = Object.fromEntries(VOICE_SERVICES.map(s => [s, makeLoop(() => stepVoice(s))]))
+export function kickVoice() {
+  for (const s of VOICE_SERVICES) {
+    maybePreempt(s)
+    voiceLoops[s]()
+  }
+}
+export function clearHold(id) {
+  const d = getDoc(id)
+  if (!d) return
+  later.delete(id)
+  needKey.delete(id)
+  if (String(d.voice || '').startsWith('nv:')) resetNvidiaCooldown()
+  patch(id, { stage: 'Making the audio' })
+  kickVoice()
+}
 
 async function resetAudio(id) {
+  cancelActive(id)
   const d = getDoc(id)
   await db.delAudio(id)
   voicedSet(id).clear()
@@ -395,10 +454,11 @@ const LEAD_S = 600
 // Ready instead of saying "Making the audio" each time a figure is described.
 const remake = new Map() // id → Set of sentence indexes
 
-async function nextVoiceJob() {
+async function nextVoiceJob(service) {
   for (const [id, set] of remake) { // one sentence each, a few a minute at most: before the rest
     const d = getDoc(id)
     if (!d || d.voice == null || !set.size || !(await loadDoc(id))) { remake.delete(id); continue }
+    if (serviceOf(d.voice) !== service) continue
     if (rewriting.has(id) || laterOf(id) > Date.now()) continue
     const i = set.values().next().value
     set.delete(i)
@@ -412,10 +472,9 @@ async function nextVoiceJob() {
   const enough = !!ahead && (ahead.ahead >= LEAD_S || ahead.i >= pc.segs.length) // ahead.i: made to the end from here
   const rank = d => (d.id === p?.id ? (enough ? 2 : 0) : 1)
   const left = d => (d.total || 0) - (d.done || 0)
-  const docs = library.get().docs.filter(d => d.status === 'voicing' && !rewriting.has(d.id))
+  const docs = library.get().docs.filter(d => d.status === 'voicing' && !rewriting.has(d.id) && d.voice != null && serviceOf(d.voice) === service)
     .sort((a, b) => rank(a) - rank(b) || left(a) - left(b) || a.createdAt - b.createdAt)
   for (const d of docs) {
-    if (d.voice == null) continue // no natural voice for this language: the built-in voice speaks it, no generation
     if (laterOf(d.id) > Date.now()) continue // its online voice could not be reached a moment ago: the others go first
     if (keyWaitOf(d.id)) continue // its voice cannot be asked here until a key or its voice changes
     const c = await loadDoc(d.id)
@@ -441,10 +500,10 @@ const RUN_SENTENCES = 8 // made on the device; an online voice takes as many as 
 const RUN_SENTENCES_ONLINE = 60
 const serviceOf = voice => (!isCloudVoice(voice) ? 'device' : String(voice).startsWith('nv:') ? 'nvidia' : String(voice).startsWith('gm:') ? 'gemini' : 'own')
 
-async function voiceOne(id, i, again = false) {
-  if (library.get().voicingNow !== id) library.set({ voicingNow: id })
+async function voiceOne(id, i, again = false, slot = null) {
+  const signal = slot?.controller?.signal
   const d = getDoc(id)
-  if (d.voice == null) return // no natural voice for this language: skip without an error, without spinning
+  if (!d || d.voice == null) return // no natural voice for this language: skip without an error, without spinning
   const c = cache.get(id)
   const voice = isVoice(d.voice) ? d.voice : fromKokoro(d.voice) // a device not yet updated may sync a Kokoro voice
   const tone = settings.get().voiceTone || 'natural'
@@ -478,18 +537,21 @@ async function voiceOne(id, i, again = false) {
   const own = typeof voice === 'string' && voice.startsWith('oa:')
   const ownHost = own ? (hostOf(String(settings.get().voiceBase || '')) || 'The voice service') : null
   const onRetry = !cloud ? undefined : v => {
-    if (!getDoc(id)) return
+    if (signal?.aborted || !getDoc(id)) return
+    if (slot) slot.retrying = v != null
     if (v === 'offline') patch(id, { stage: 'This voice is made online. Waiting for a connection.' })
     else if (v == null) patch(id, { stage: 'Making the audio' })
     else if (typeof v === 'string') patch(id, { stage: v }) // pre-worded provider message (browser block)
     else if (ownHost) patch(id, { stage: `${ownHost}'s quota is limiting requests. Retrying in about ${v} s.` })
     else patch(id, { stage: `${String(voice).startsWith('gm:') ? 'Gemini' : 'NVIDIA'}'s free quota is limiting requests. Retrying in about ${v} s.` })
   }
+  const cloudOpts = cloud ? { signal, onRetry } : undefined
   // a sentence spoken alone also teaches the voice's pace (voiceplan.js learnPace), which every run is checked against
-  const one = () => synthesize(c.segs[i].t, voice, pauseOf(i), tone, cloud ? { onRetry } : undefined).then(rec => { learnPace(voice, rec.speech, c.segs[i].t.length); return [rec] })
+  const one = () => synthesize(c.segs[i].t, voice, pauseOf(i), tone, cloudOpts).then(rec => { learnPace(voice, rec.speech, c.segs[i].t.length); return [rec] })
   // The run given to the voice as one. A text the service refused as too long teaches its limit (undefined: not held
   // against the voice); on the device, a run the engine could not make counts as one that could not be cut (null).
-  const together = () => synthesizeRun(run.map(j => c.segs[j].t), voice, run.map(pauseOf), tone, cloud ? { onRetry } : undefined).then(r => { if (r) took(service, chars); return r }).catch(e => {
+  const together = () => synthesizeRun(run.map(j => c.segs[j].t), voice, run.map(pauseOf), tone, cloudOpts).then(r => { if (r) took(service, chars); return r }).catch(e => {
+    if (signal?.aborted) throw e
     if (e?.status === 400 || e?.status === 413) { tooLong(service, chars); return undefined }
     if (!cloud) return null
     throw e
@@ -520,17 +582,21 @@ async function voiceOne(id, i, again = false) {
       try {
         recs = await make()
       } catch (e) {
-        if (engine.get().status === 'error') return // voice failed to load; loop parks until retried
+        if (signal?.aborted) return // preempted, deleted, or switched voice: leave no hold or error behind
+        if (!cloud && engine.get().status === 'error') return
         const status = e?.status
         const msg = String(e?.message || '')
-        // A day's free allowance used up (Gemini says until when): nothing is stored, the book says so and waits until
-        // then, and the others in the line go on.
+        // A provider cooldown or a day's free allowance used up: nothing is stored, the reader shows why
+        // (keyWaitOf), and the other documents go on until this hold expires.
         if (e?.until) {
           later.set(id, { voice: d.voice, until: e.until })
           const hold = { voice: d.voice, words: msg }
           needKey.set(id, hold)
           patch(id, { stage: msg })
-          setTimeout(() => { if (needKey.get(id) === hold) needKey.delete(id); kickVoice() }, Math.max(1000, e.until - Date.now() + 1000)) // only this hold: a later one keeps its own
+          setTimeout(() => {
+            if (needKey.get(id) === hold) { needKey.delete(id); if (getDoc(id)?.stage === hold.words) patch(id, { stage: 'Making the audio' }) }
+            kickVoice()
+          }, Math.min(2 ** 31 - 1, Math.max(1000, e.until - Date.now() + 1000))) // only this hold: a later one keeps its own
           return
         }
         // The key, or the voice itself, refused: that is about this device, not about the sentence. Nothing is stored;
@@ -557,10 +623,12 @@ async function voiceOne(id, i, again = false) {
     } else {
       recs = await make()
     }
+    if (signal?.aborted) return
     const made = recs.reduce((a, r) => a + r.dur, 0)
     if (warm && made > 0.5) recordSpeed(voice, made / ((performance.now() - t0) / 1000))
   } catch (e) {
-    if (engine.get().status === 'error') return // voice failed to load; loop parks until retried
+    if (signal?.aborted) return
+    if (!cloud && engine.get().status === 'error') return // voice failed to load; loop parks until retried
     console.warn('Sentence failed, skipping:', c.segs[i].t, e)
     run.length = 1 // only this sentence is marked; the ones after it are tried by the next turns
     recs = [{ codec: 'none', dur: 0, tail: 0, why: String(e?.message || e).slice(0, 120) }] // the voice would not say it (healSilent leaves it)
@@ -1255,6 +1323,8 @@ export async function listenIn(id, target, part = null) {
 export async function changeVoice(id, voice) {
   const d = getDoc(id)
   if (!d || d.voice === voice) return
+  later.delete(id)
+  needKey.delete(id)
   await resetAudio(id)
   patch(id, { voice, spc: null }) // another voice speaks at another pace: the measure is taken again
   kickVoice()
@@ -1286,6 +1356,9 @@ export function keepTrial(id) {
 }
 
 export async function deleteDoc(id, remote = false) {
+  cancelActive(id)
+  later.delete(id)
+  needKey.delete(id)
   if (library.get().noRoom) { library.set({ noRoom: false }); setTimeout(() => kickVoice(), 500) } // room has been made
   cache.delete(id)
   voiced.delete(id)

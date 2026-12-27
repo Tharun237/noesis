@@ -6,7 +6,7 @@ import { muxOggOpus, unpackPackets } from './audio-format.js'
 import { VISUAL_KINDS } from './text.js'
 import { LANGS } from './lang.js'
 import { activeEngine, builtInOnly, pickSystemVoice } from './engine.js'
-import { library, getDoc, loadDoc, patch, onSegment, setPriority, kickVoice, secPerChar, onRemotePos, readiness, nextInQueue, audioMatches, ensureFresh, setSounding, onReread, isVoiced, madeAhead, docPace } from './library.js'
+import { library, getDoc, loadDoc, patch, onSegment, setPriority, kickVoice, secPerChar, onRemotePos, readiness, nextInQueue, audioMatches, ensureFresh, setSounding, onReread, isVoiced, madeAhead, docPace, keyWaitOf, clearHold } from './library.js'
 import { toast, openSheet } from './nav.js'
 import { wordWeights } from './words.js'
 import { flushNow } from './sync.js'
@@ -413,7 +413,8 @@ export async function play() {
     audio.pause()
     pendingStart = true
     player.set({ playing: false })
-    kickVoice()
+    if (keyWaitOf(p.id)) clearHold(p.id)
+    else kickVoice()
     // Nothing more is said here: the book's page (Reader.jsx Preparing) or, elsewhere, the island (Activity.jsx)
     // already says what is being waited for, with a time only once it is measured, and the built-in voice for a
     // real wait. A message here as well said it twice at once, and "ready in about 7.6 hours" from a guess.
@@ -423,7 +424,7 @@ export async function play() {
   player.set({ playing: true, gate: null })
   refreshMedia(true)
   if (system()) return load(p.i, { autoplay: true, from: p.word })
-  if (p.waiting) return kickVoice()
+  if (p.waiting) return keyWaitOf(p.id) ? clearHold(p.id) : kickVoice()
   if (!audio.src || !covers(current, p.id, p.i)) return load(p.i, { autoplay: true })
   audio.play().catch(playFailed)
 }
