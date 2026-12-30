@@ -23,6 +23,7 @@ import { mergeMarks, sameMarks, carryMarks } from './marks.js'
 import { prefsSnapshot, applyPrefs, quietly, offerPrefs, FOLLOW } from './prefs.js'
 import { muxOggOpus, unpackPackets, wav } from './audio-format.js'
 import { touch, touchAfter, configureSync, startSync, downloadContent, downloadOriginal, account, deviceName } from './sync.js'
+import { startSoundShare } from './soundshare.js'
 
 // Document lifecycle: queued → reading → narrating (AI only) → voicing → ready  (or error)
 // Two independent loops: PREP (parse + optional Gemini) and VOICE (on-device TTS, one sentence at a time),
@@ -432,7 +433,13 @@ const laterOf = id => holdOf(later, id)?.until || 0
 // Books whose voice cannot be asked on this device (its key is missing here, or was refused, or the voice is gone):
 // nothing is made for them, and nothing is stored as silent, until a key or a voice changes.
 const needKey = new Map() // id → { voice, words }: the words the book shows
-export const keyWaitOf = id => holdOf(needKey, id)?.words || null // what the reader says instead of "Making the audio"
+// A voice served by the customer's own computer (localhost) cannot be asked from their phone: nothing is made
+// there, and what the computer made arrives through their Drive (soundshare.js).
+const madeOnComputer = d => String(d?.voice).startsWith('oa:') && /^https?:\/\/(localhost|127\.|\[::1\])/i.test(String(settings.get().voiceBase || '').trim()) &&
+  /Android|iPhone|iPad/i.test(globalThis.navigator?.userAgent || '')
+const ON_COMPUTER = 'Made on your computer. Keep Noesis open there.'
+// what the reader says instead of "Making the audio"
+export const keyWaitOf = id => holdOf(needKey, id)?.words || (madeOnComputer(getDoc(id)) && !isVoiced(id, getDoc(id).pos || 0) ? ON_COMPUTER : null)
 let keyWas = ''
 settings.sub(() => {
   const s = settings.get()
@@ -480,7 +487,7 @@ async function nextVoiceJob(service) {
     .sort((a, b) => rank(a) - rank(b) || left(a) - left(b) || a.createdAt - b.createdAt)
   for (const d of docs) {
     if (laterOf(d.id) > Date.now()) continue // its online voice could not be reached a moment ago: the others go first
-    if (keyWaitOf(d.id)) continue // its voice cannot be asked here until a key or its voice changes
+    if (madeOnComputer(d) || keyWaitOf(d.id)) continue // its voice cannot be asked here
     // (ahead.i < the end: once made to the end, it never wraps round to pay for what was skipped)
     if (isMeteredVoice(d.voice) && !(d.id === p?.id && ahead && ahead.ahead < METERED_LEAD_S && ahead.i < pc.segs.length)) {
       if (d.stage !== AS_YOU_LISTEN) patch(d.id, { stage: AS_YOU_LISTEN })
@@ -1018,6 +1025,21 @@ export async function boot() {
   void loadRimeVoices().catch(e => console.warn('Rime voice list not loaded:', e?.message || e))
   void chooseModel() // a key saved before a model was ever chosen for it (or on another device): mended here
   configureSync(syncHooks)
+  startSoundShare({
+    docs: () => library.get().docs.filter(inLibrary),
+    loadDoc,
+    made: voicedSet,
+    matches: audioMatches,
+    arrived(id, idxs, recs) {
+      const c = cache.get(id), d = getDoc(id)
+      if (!c || !d) return
+      const set = voicedSet(id)
+      idxs.forEach((i, k) => { set.add(i); c.durs[i] = recs[k].dur; c.tails[i] = recs[k].tail || 0 })
+      saveDurs(id)
+      patch(id, { done: set.size, ...(set.size >= c.segs.length ? { status: 'ready', stage: 'Ready' } : {}) })
+      for (const i of idxs) segListeners.forEach(f => f(id, i))
+    },
+  })
   offerPrefs()
   for (const d of metas) {
     if (d.status === 'syncing' && !d.contentVer && d.stage !== NOT_SENT) patch(d.id, { stage: NOT_SENT }, true) // said in older words

@@ -9,7 +9,8 @@
 //   heard:<device>:<year>  how long was listened to each document on each day, ON THAT DEVICE. A device only
 //   ever writes its own, so the newer-wins rule can never lose listening; what is shown is all of them added
 //   (history.js).
-// Audio is never synced: each device voices the text itself, so sync stays small.
+// Audio is not part of a round: each device voices the text itself. The one exception travels on its own
+// (soundshare.js): a voice on the customer's computer or a billed voice, a stretch ahead, removed once heard.
 // Without an account Noesis works fully offline/local; signing in only adds sync.
 //
 // How two devices agree: every record carries the time it was last changed ON THE DEVICE THAT CHANGED IT,
@@ -323,6 +324,29 @@ export async function downloadOriginal(id, type, onBytes) {
   }
 }
 export const signedIn = () => !!uid
+
+// Packs of prepared audio (soundshare.js): files of their own beside the records, never read on a round.
+export const soundNames = prefix => Object.keys(ids).filter(k => k.startsWith(prefix))
+export const soundAt = name => ids[name]?.at || 0
+export async function putSound(name, bytes) {
+  if (!uid) return
+  const at = drive.clockNow()
+  ids[name] = { id: await drive.write(name, at, bytes), at }
+  await persist()
+}
+export async function getSound(name) {
+  if (!ids[name]) return null
+  try { return await (await drive.read(ids[name].id)).arrayBuffer() } catch (e) {
+    if (GONE.has(e.status)) { delete ids[name]; return null }
+    throw e
+  }
+}
+export async function dropSound(name) {
+  if (!ids[name]) return
+  await drive.remove(ids[name].id).catch(e => { if (!GONE.has(e.status)) throw e })
+  delete ids[name]
+  await persist()
+}
 
 // Book text: gzipped once, split into ≤1.5 MB parts, written before the meta record that points to it.
 const partName = (id, ver, n) => `${TEXT}${id}:${ver}:${n}`
