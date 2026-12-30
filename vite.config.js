@@ -2,6 +2,8 @@ import { defineConfig } from 'vite'
 import { execSync } from 'node:child_process'
 import { PLAIN_PAGES } from './tools/pages.mjs' // writes the plain search pages into public/ as it is read, and names them
 import react from '@vitejs/plugin-react'
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { VitePWA } from 'vite-plugin-pwa'
 import { handleFetch } from './functions/api/fetch.js'
 import { handleRime } from './functions/api/rime/[[path]].js'
@@ -104,6 +106,11 @@ export default defineConfig({
         globPatterns: ['**/*.{js,css,html,svg,png,ico,woff2,mjs}'],
         globIgnores: ['pdfjs/**', 'dict/**', 'ort/**', 'espeak/**', 'translate/**'],
         importScripts: ['notify-sw.js'],
+        // The page must be THIS build's: fetched while a release was still spreading, the last build's page was kept
+        // with the new files, and it asked for a script that no longer existed. A page that does not match fails the
+        // install; the version in use stays, and the next check tries again.
+        manifestTransforms: [entries => ({ warnings: [], manifest: entries.map(e => e.url !== 'index.html' ? e
+          : { ...e, integrity: 'sha384-' + createHash('sha384').update(readFileSync('dist/index.html')).digest('base64') }) })],
         maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
         navigateFallbackDenylist: [/^\/api\//, /^\/privacy/, /^\/listen-to-pdf/, /^\/alternatives/, PLAIN, /^\/robots\.txt$/, /^\/sitemap\.xml$/], // the privacy page is a file of its own, not a screen of the app
         // Voices are cached by the voice worker itself (Cache Storage 'noesis-voices').

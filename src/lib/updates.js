@@ -67,14 +67,20 @@ export async function latestBuild() {
   } catch { return null }
 }
 
-// The service worker could not deliver the new build: it is put aside and the build is loaded straight from
-// the network. Only once the new page has been fetched (a device that has just lost its connection must not be
-// left with no app at all). The library, the audio and the voices are kept elsewhere and are not touched.
+// The service worker could not deliver the new build: its page is fetched straight from the network and put where
+// the service worker keeps the old one, so the reload opens it. Nothing is removed: another open tab is still
+// using the old files. Only once the new page and its script are really there (a device that has just lost its
+// connection, or a release still spreading, must not be left with no app at all).
 async function loadDirectly() {
-  const page = await fetch(`/?t=${Date.now()}`, { cache: 'no-store', signal: AbortSignal.timeout(ANSWER_MS) }).catch(() => null)
-  if (!page?.ok) return false
-  for (const reg of await navigator.serviceWorker?.getRegistrations().catch(() => []) || []) await reg.unregister().catch(() => {})
-  for (const name of await caches.keys().catch(() => [])) if (name.includes('precache')) await caches.delete(name).catch(() => {})
+  const ask = url => fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(ANSWER_MS) }).then(r => (r.ok ? r : null), () => null)
+  const page = await ask(`/?t=${Date.now()}`)
+  const script = (await page?.clone().text())?.match(/\/assets\/index-[^"]*\.js/)?.[0]
+  // the same page again (the release is still spreading) would only reload into itself, over and over
+  if (!script || [...document.scripts].some(s => s.src.endsWith(script)) || !(await ask(script))) return false
+  for (const name of await caches.keys().catch(() => [])) if (name.includes('-precache-')) {
+    const cache = await caches.open(name)
+    for (const k of await cache.keys()) if (new URL(k.url).pathname === '/index.html') await cache.put(k, page.clone())
+  }
   sessionStorage.setItem(FLAG, '1')
   location.reload()
   return true
