@@ -443,10 +443,10 @@ const needKey = new Map() // id → { voice, words }: the words the book shows
 export const computerVoiced = d => String(d?.voice).startsWith('oa:') && isLocalAddress(settings.get().voiceBase)
 const madeOnComputer = d => computerVoiced(d) && onPhone()
 const ON_COMPUTER = 'Waiting for your computer. Nothing is broken.'
-// The voice a book is prepared in: the one it has if that is already the computer's, else the livelier one.
+// The voice a book is prepared in: the one it has if that is already the computer's, else the first in their list.
 const computerVoice = () => {
   const names = isLocalAddress(settings.get().voiceBase) ? parseVoiceNames(settings.get().voiceNames || '') : []
-  return names.length ? 'oa:' + (names.includes('expressive') ? 'expressive' : names[0]) : null
+  return names.length ? 'oa:' + names[0] : null
 }
 // ponytail: seconds of audio per second of work, measured on Tharun's laptop (30 December 2026, three sentences at once), used until this device has its own measure
 const COMPUTER_SPEED = 1.15
