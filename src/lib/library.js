@@ -448,8 +448,8 @@ const computerVoice = () => {
   const names = isLocalAddress(settings.get().voiceBase) ? parseVoiceNames(settings.get().voiceNames || '') : []
   return names.length ? 'oa:' + (names.includes('expressive') ? 'expressive' : names[0]) : null
 }
-// ponytail: the speed measured on Tharun's laptop (30 December 2026), used until this device has its own measure
-const COMPUTER_SPEED = 0.7
+// ponytail: seconds of audio per second of work, measured on Tharun's laptop (30 December 2026, three sentences at once), used until this device has its own measure
+const COMPUTER_SPEED = 1.15
 // One window makes the computer's audio: two open windows voiced the same book twice. The one the customer is
 // looking at takes over (it is where Prepare was pressed); when it closes, one still open carries on.
 let maker = !globalThis.navigator?.locks
