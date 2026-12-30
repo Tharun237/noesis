@@ -24,7 +24,7 @@ import { prefsSnapshot, applyPrefs, quietly, offerPrefs, FOLLOW } from './prefs.
 import { muxOggOpus, unpackPackets, wav } from './audio-format.js'
 import { touch, touchAfter, configureSync, startSync, downloadContent, downloadOriginal, account, deviceName, soundNames, soundAt } from './sync.js'
 import { startSoundShare } from './soundshare.js'
-import { computerState, isLocalAddress, onPhone } from './computer.js'
+import { computerState, isLocalAddress, onPhone, makingRole } from './computer.js'
 import { SOUND, parseSound } from './soundpack.js'
 
 // Document lifecycle: queued → reading → narrating (AI only) → voicing → ready  (or error)
@@ -450,6 +450,7 @@ const COMPUTER_SPEED = 0.7
 // One window makes the computer's audio: two open windows voiced the same book twice. The one the customer is
 // looking at takes over (it is where Prepare was pressed); when it closes, one still open carries on.
 let maker = !globalThis.navigator?.locks
+const role = makingRole() // read at start: the address is tidied away later
 function claimMaking(steal) {
   navigator.locks.request('noesis-maker', steal ? { steal: true } : {}, () => { maker = true; kickVoice(); return new Promise(() => {}) })
     .catch(() => { maker = false; claimMaking(false) }) // taken by another window: wait to get it back
@@ -464,7 +465,7 @@ export function computerJob(d, c) {
   const made = voicedSet(d.id), n = c.segs.length, from = Math.min(d.pos || 0, n)
   let left = 0, chars = 0
   for (let i = from; i < n; i++) if (!made.has(i)) { left++; chars += c.segs[i].t.length }
-  const here = !onPhone()
+  const here = !onPhone() && role !== 'viewer'
   const heard = Math.max(0, ...soundNames(SOUND).filter(k => parseSound(k).id === d.id).map(soundAt))
   const pace = docPace(d)
   return {
@@ -538,7 +539,7 @@ async function nextVoiceJob(service) {
       continue
     }
     const onlyAsked = computerVoiced(d)
-    if (onlyAsked && (!maker || (!(d.prepare > 0) && !(d.id === p?.id && p.playing)))) continue
+    if (onlyAsked && (!maker || (!(d.prepare > 0 && role !== 'viewer') && !(d.id === p?.id && p.playing)))) continue
     const c = await loadDoc(d.id)
     if (!c) continue
     const set = voicedSet(d.id)
@@ -1218,7 +1219,7 @@ export function fetchOriginal(id) {
 }
 
 const syncHooks = {
-  hosts: () => !onPhone() && isLocalAddress(settings.get().voiceBase),
+  hosts: () => !onPhone() && role !== 'viewer' && isLocalAddress(settings.get().voiceBase),
   knows: FOLLOW.join(), // the settings this version can take in (sync.js)
   // the files to send, the book being listened to first
   originals: async () => [...library.get().docs].filter(d => inLibrary(d) && d.kind === 'pdf' && !d.from && !d.deleted).sort((a, b) => (b.lastPlayed || 0) - (a.lastPlayed || 0)).map(d => d.id),

@@ -3,6 +3,15 @@
 // the computer itself. And the listener is always told which it is (working, not running, ready): silence with
 // no reason reads as "it is broken".
 export const isLocalAddress = base => /^https?:\/\/(localhost|127\.|\[::1\])/i.test(String(base || '').trim())
+// A computer can keep one unseen browser whose whole job is preparing (?making=background, opened at sign-in).
+// The customer's own browser on that computer is then told ?making=viewer: it makes only what is being played.
+export function makingRole() {
+  try {
+    const asked = new URLSearchParams(globalThis.location?.search || '').get('making')
+    if (asked === 'background' || asked === 'viewer') localStorage.setItem('noesis.making', asked)
+    return localStorage.getItem('noesis.making')
+  } catch { return null }
+}
 export const onPhone = () => /Android|iPhone|iPad/i.test(globalThis.navigator?.userAgent || '')
 export const QUIET_MS = 15 * 60_000 // a computer not heard from for this long is taken to be off
 
