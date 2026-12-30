@@ -4,7 +4,7 @@ import { T } from '../theme.js'
 import { useStore } from '../lib/store.js'
 import { go, openSheet, toast } from '../lib/nav.js'
 import { settings } from '../lib/settings.js'
-import { library, loadDoc, toggleMark, keyWaitOf } from '../lib/library.js'
+import { library, loadDoc, toggleMark, keyWaitOf, madeAhead } from '../lib/library.js'
 import { player, toggle, nextSentence, prevSentence, setRate, hearRate, setSleep, seekTime, timeline } from '../lib/player.js'
 import { speedLabel } from '../lib/speed.js'
 import { waitWords } from '../lib/readiness-math.js'
@@ -67,12 +67,17 @@ export function PlayerBar({ wide, full }) {
     || (vWait ? (vWait.progress != null ? `${vWait.text} · ${Math.floor(vWait.progress * 100)}%` : vWait.text) : null)
     || (waiting && goOn != null ? `Catching up with the voice · going on in ${waitWords(goOn)}` : null)
     || (waiting || gate != null ? (gate != null && gateSure ? `Ready in ${fmtWait(gate)}` : 'Making the audio') : null)
+  // How far you can listen from here with what is already made, at your speed (with a voice that is slow or
+  // runs on another device, "when can I stop the computer" has no other answer).
+  const madeSecs = !sys && d.status === 'voicing' && c ? atPace(madeAhead(d, c, i).ahead, rate) : 0
+  const readyLine = madeSecs > 0 ? `${fmtWait(madeSecs)} ready` : null
   const waitTone = keyWait || engErr ? T.danger : T.sub
   const spin = (waiting || gate != null) && !keyWait && !engErr
 
   const scrubber = (
     <div style={{ display: 'grid', gap: 2 }}>
       {(waiting || keyWait || engErr || vWait) && waitText && <div style={{ fontSize: 12, color: waitTone, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{waitText}</div>}
+      {!waitText && readyLine && <div style={{ fontSize: 12, color: T.sub, textAlign: 'center', fontFamily: T.mono }}>{readyLine}</div>}
       <div style={{ display: 'flex', alignItems: 'center', gap: 12, fontFamily: T.mono, fontSize: 11.5, color: T.sub }}>
       <span style={{ minWidth: 52, whiteSpace: 'nowrap', flexShrink: 0 }}>{fmtTime(elapsed)}</span>
       <ArcScrubber d={d} value={shown} max={total} disabled={!c} onChange={setDrag} onCommit={v => { if (drag !== null) { seekTime(v); setDrag(null) } }} />
@@ -81,7 +86,7 @@ export function PlayerBar({ wide, full }) {
     </div>
   )
 
-  if (!wide && !full) return <MiniPlayer d={d} progress={total ? pos / total : 0} voiceLabel={voiceLabel} waitText={waitText} spin={spin} left={left} sleepLine={sleepLine} />
+  if (!wide && !full) return <MiniPlayer d={d} progress={total ? pos / total : 0} voiceLabel={voiceLabel} waitText={waitText || readyLine} spin={spin} left={left} sleepLine={sleepLine} />
 
   return (
     <motion.div layoutRoot {...playerEnter()}
