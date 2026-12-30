@@ -24,6 +24,9 @@ export const DEFAULTS = {
   describeFigures: true, // figures, charts, diagrams and tables put into words (figures.js), with the customer's own key
   nvidiaVoices: {}, // lang → [full NVIDIA voice names], from /api/nvidia-tts/list_voices
   nvidiaVoicesAt: 0, // when the voice list was last fetched (once a day at most)
+  rimeKey: '', // the customer's own Rime key (voices only): travels through Noesis's relay (/api/rime) to Rime
+  rimeVoices: {}, // lang → [Rime speaker names], from /api/rime/voices
+  rimeVoicesAt: 0, // when the voice list was last fetched (once a day at most)
   voiceBase: '', // the customer's own OpenAI-protocol voice service address, e.g. https://api.openai.com/v1
   voiceKey: '', // optional key for that service: stored only here, sent only to that address
   voiceModel: '', // model name as that service writes it, e.g. tts-1

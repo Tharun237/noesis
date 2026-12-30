@@ -10,7 +10,7 @@ import { runsFor, runVerdict, runChars, ceilingOf, tooLong, took, fitsPace, lear
 import { toListeningAsync, pause, cleanText } from './text.js'
 import { takeRefs, withoutEmptyRefHeading } from './citations.js'
 import { isVoice, fromKokoro, defaultVoiceFor, VOICES } from './voices.js'
-import { isCloudVoice, cloudVoiceInfo, loadCloudVoices, speaksAnyLanguage, resetNvidiaCooldown } from './cloudvoice.js'
+import { isCloudVoice, isMeteredVoice, RIME_MAX_CHARS, cloudVoiceInfo, loadCloudVoices, loadRimeVoices, speaksAnyLanguage, resetNvidiaCooldown } from './cloudvoice.js'
 import { LANGS, detectLang, isEnglish } from './lang.js'
 import { activeEngine, hasSystemVoice } from './engine.js'
 import { waitSeconds } from './readiness-math.js'
@@ -345,7 +345,7 @@ if (typeof addEventListener === 'function') addEventListener('online', () => { c
 
 // Independent loops per voice service so a stalled NVIDIA/Gemini request never blocks on-device Piper
 // (Kristin/Alba) or another cloud provider. Requests within one service stay serialized to preserve pacing.
-const VOICE_SERVICES = ['device', 'nvidia', 'gemini', 'own']
+const VOICE_SERVICES = ['device', 'nvidia', 'gemini', 'rime', 'own']
 const activeVoice = new Map() // service → { id, voice, controller, startedAt, retrying }
 const updateVoicingNow = () => {
   const p = priority()
@@ -436,7 +436,7 @@ export const keyWaitOf = id => holdOf(needKey, id)?.words || null // what the re
 let keyWas = ''
 settings.sub(() => {
   const s = settings.get()
-  const now = [s.nvidiaKey, s.geminiKey, s.voiceKey, s.voiceBase, s.voiceModel, s.voiceNames].join('|')
+  const now = [s.nvidiaKey, s.geminiKey, s.rimeKey, s.voiceKey, s.voiceBase, s.voiceModel, s.voiceNames].join('|')
   if (now === keyWas) return
   keyWas = now
   if (needKey.size) { needKey.clear(); kickVoice() }
@@ -448,6 +448,10 @@ const AGAIN_MS = 5000
 // The book takes the line back as soon as its lead is shorter. It went first for every sentence it had: a short
 // article added beside an open book waited hours on a phone.
 const LEAD_S = 600
+// A voice billed by the minute (Rime) is never made ahead for the shelf: only the book in the player, this far
+// ahead of the listener. A 291-hour library made in the background would spend a month's allowance in a night.
+const METERED_LEAD_S = 300
+export const AS_YOU_LISTEN = 'Made as you listen'
 
 // Sentences made before their figure was described, made again with its words. The audio already made (the
 // caption alone) is kept and played until the new one replaces it: nothing waits, and a finished book stays
@@ -477,6 +481,11 @@ async function nextVoiceJob(service) {
   for (const d of docs) {
     if (laterOf(d.id) > Date.now()) continue // its online voice could not be reached a moment ago: the others go first
     if (keyWaitOf(d.id)) continue // its voice cannot be asked here until a key or its voice changes
+    // (ahead.i < the end: once made to the end, it never wraps round to pay for what was skipped)
+    if (isMeteredVoice(d.voice) && !(d.id === p?.id && ahead && ahead.ahead < METERED_LEAD_S && ahead.i < pc.segs.length)) {
+      if (d.stage !== AS_YOU_LISTEN) patch(d.id, { stage: AS_YOU_LISTEN })
+      continue
+    }
     const c = await loadDoc(d.id)
     if (!c) continue
     const set = voicedSet(d.id)
@@ -498,7 +507,8 @@ async function nextVoiceJob(service) {
 // ponytail: a run's last sentence still meets the next run cold; runs overlapping by a sentence if that is heard.
 const RUN_SENTENCES = 8 // made on the device; an online voice takes as many as fit its run (voiceplan.js ONLINE)
 const RUN_SENTENCES_ONLINE = 60
-const serviceOf = voice => (!isCloudVoice(voice) ? 'device' : String(voice).startsWith('nv:') ? 'nvidia' : String(voice).startsWith('gm:') ? 'gemini' : 'own')
+const serviceOf = voice => (!isCloudVoice(voice) ? 'device' : { nv: 'nvidia', gm: 'gemini', rm: 'rime' }[String(voice).slice(0, 2)] || 'own')
+const SERVICE_NAME = { nvidia: 'NVIDIA', gemini: 'Gemini', rime: 'Rime' }
 
 async function voiceOne(id, i, again = false, slot = null) {
   const signal = slot?.controller?.signal
@@ -519,7 +529,8 @@ async function voiceOne(id, i, again = false, slot = null) {
   if ((verdict !== false || isCloudVoice(voice)) && !again && !atPlace) { // online runs are always kept (below)
     // short while the listener is close behind (wanted soon), longer when the voice is well ahead
     const online = isCloudVoice(voice)
-    const most = runChars(p?.id === id ? madeAhead(d, c, p.i).ahead : Infinity, ceilingOf(service), online)
+    let most = runChars(p?.id === id ? madeAhead(d, c, p.i).ahead : Infinity, ceilingOf(service), online)
+    if (service === 'rime') most = Math.min(most, RIME_MAX_CHARS)
     const set = voicedSet(id)
     for (let j = i + 1; j < c.segs.length && run.length < (online ? RUN_SENTENCES_ONLINE : RUN_SENTENCES); j++) {
       const sg = c.segs[j]
@@ -543,7 +554,7 @@ async function voiceOne(id, i, again = false, slot = null) {
     else if (v == null) patch(id, { stage: 'Making the audio' })
     else if (typeof v === 'string') patch(id, { stage: v }) // pre-worded provider message (browser block)
     else if (ownHost) patch(id, { stage: `${ownHost}'s quota is limiting requests. Retrying in about ${v} s.` })
-    else patch(id, { stage: `${String(voice).startsWith('gm:') ? 'Gemini' : 'NVIDIA'}'s free quota is limiting requests. Retrying in about ${v} s.` })
+    else patch(id, { stage: `${SERVICE_NAME[service]}'s free quota is limiting requests. Retrying in about ${v} s.` })
   }
   const cloudOpts = cloud ? { signal, onRetry } : undefined
   // a sentence spoken alone also teaches the voice's pace (voiceplan.js learnPace), which every run is checked against
@@ -602,13 +613,14 @@ async function voiceOne(id, i, again = false, slot = null) {
         // The key, or the voice itself, refused: that is about this device, not about the sentence. Nothing is stored;
         // the book waits, and says why, until a key or a voice changes (it used to store every sentence as silent).
         if (status === 401 || status === 403 || status === 404 || /did not accept the key/i.test(msg)) {
-          const gm = String(voice).startsWith('gm:')
-          const who = gm ? 'Gemini' : 'NVIDIA'
-          const here = own ? !!String(settings.get().voiceBase || '').trim() : gm ? String(settings.get().geminiKey || '').trim().length >= 20 : isNvidiaKey(settings.get().nvidiaKey)
+          const who = SERVICE_NAME[service]
+          const long = k => String(settings.get()[k] || '').trim().length >= 20
+          const here = own ? !!String(settings.get().voiceBase || '').trim() : service === 'gemini' ? long('geminiKey') : service === 'rime' ? long('rimeKey') : isNvidiaKey(settings.get().nvidiaKey)
+          const where = service === 'rime' ? 'Settings → Voice' : 'Settings → AI'
           const words = status === 404 ? 'This voice is not available now. Choose another voice for this document.'
             : own ? `${ownHost} did not accept the key. Check it in Settings → Voice.`
-            : here ? `${who} did not accept your key. Check it in Settings → AI.`
-            : `Your ${who} key is not on this device. Add it in Settings → AI, or sign in to bring it from your account.`
+            : here ? `${who} did not accept your key. Check it in ${where}.`
+            : `Your ${who} key is not on this device. Add it in ${where}, or sign in to bring it from your account.`
           needKey.set(id, { voice: d.voice, words })
           patch(id, { stage: words })
           return
@@ -1003,6 +1015,7 @@ export async function boot() {
   kickVoice()
   // NVIDIA voices, if the customer saved a key: refresh the list at most once a day.
   void loadCloudVoices().catch(e => console.warn('NVIDIA voice list not loaded:', e?.message || e))
+  void loadRimeVoices().catch(e => console.warn('Rime voice list not loaded:', e?.message || e))
   void chooseModel() // a key saved before a model was ever chosen for it (or on another device): mended here
   configureSync(syncHooks)
   offerPrefs()

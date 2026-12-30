@@ -1,11 +1,11 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { T, label } from '../theme.js'
 import { useStore } from '../lib/store.js'
 import { settings } from '../lib/settings.js'
 import { cleanBase } from '../lib/ai.js'
 import { activeEngine, hasSystemVoice, isMobile, systemVoices, pickSystemVoice, systemVoiceLabel } from '../lib/engine.js'
 import { voicesFor, voiceKind } from '../lib/voices.js'
-import { isCloudVoice, cloudTruth, parseVoiceNames, fetchOwnSpeech, encodeWav, explainVoiceError, ownHost } from '../lib/cloudvoice.js'
+import { isCloudVoice, cloudTruth, parseVoiceNames, fetchOwnSpeech, encodeWav, explainVoiceError, ownHost, loadRimeVoices, rimeSpeech } from '../lib/cloudvoice.js'
 import { Field, Segmented, Button, inputStyle, IconButton, Appear } from './kit.jsx'
 import { toast } from '../lib/nav.js'
 import { getDoc, changeVoice, voicePace } from '../lib/library.js'
@@ -35,6 +35,57 @@ export function SystemVoiceSelect() {
 }
 
 const testAudio = new Audio()
+const playSample = async ({ pcm, rate }) => {
+  testAudio.src = URL.createObjectURL(new Blob([encodeWav(pcm, rate)], { type: 'audio/wav' }))
+  await testAudio.play()
+}
+
+// Settings → Voice → Rime: one key, and Rime's voices join the Natural list. The catalogue is public, so only
+// Test (one spoken sentence) proves the key.
+function RimeService() {
+  const key = useStore(settings, s => s.rimeKey || '')
+  const voices = useStore(settings, s => Object.values(s.rimeVoices || {}).flat().length)
+  const [show, setShow] = useState(false)
+  const [state, setState] = useState(null) // null | 'testing' | 'ok' | an error sentence
+  const ready = key.trim().length >= 20
+  const fail = e => setState(explainVoiceError(e, 'Rime', typeof navigator === 'undefined' ? true : navigator.onLine))
+
+  useEffect(() => { // on paste (and each time this card opens): read the list, so the voices are there to pick
+    setState(null)
+    if (!ready) return
+    const t = setTimeout(() => loadRimeVoices().catch(fail), 600)
+    return () => clearTimeout(t)
+  }, [key])
+
+  async function test() {
+    setState('testing')
+    try {
+      const list = (await loadRimeVoices({ force: true })).en || []
+      const chosen = settings.get().voice
+      const voice = chosen.startsWith('rm:') ? chosen : `rm:en.${list.includes('lawton') ? 'lawton' : list[0]}`
+      await playSample(await rimeSpeech('Your Rime voice is working.', voice))
+      setState('ok')
+    } catch (e) { fail(e) }
+  }
+
+  return (
+    <Field title="Rime key" hint="Rime's online voices. Paste the key from app.rime.ai. It stays with your settings and goes only to Rime, through Noesis. Audio is made a few minutes ahead of where you are listening, so your Rime allowance is not spent on books you have not opened.">
+      <div style={{ display: 'grid', gap: 10 }}>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <input value={key} onChange={e => settings.set({ rimeKey: e.target.value.trim() })} type={show ? 'text' : 'password'}
+            placeholder="Rime API key" autoComplete="off" spellCheck={false}
+            aria-label="Rime key" style={{ ...inputStyle, flex: 1, minWidth: 0, fontFamily: T.mono, fontSize: 13 }} />
+          <IconButton icon="eye" active={show} label={show ? 'Hide key' : 'Show key'} onClick={() => setShow(!show)} size={46} />
+        </div>
+        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+          <Button kind="primary" onClick={test} disabled={!ready || state === 'testing'}>{state === 'testing' ? 'Testing…' : 'Test Rime'}</Button>
+          {state === 'ok' && <Appear as="span" style={{ fontSize: 12.5, color: T.ok }}>Rime answers. {voices} voices are in the Natural voice list.</Appear>}
+          {state && state !== 'ok' && state !== 'testing' && <Appear as="span" style={{ fontSize: 12.5, color: T.danger }}>{state}</Appear>}
+        </div>
+      </div>
+    </Field>
+  )
+}
 
 // Settings → Voice → "Your own voice service": any service that speaks the OpenAI speech protocol.
 // Test asks the service to say one short sentence in the first voice and plays the reply.
@@ -53,9 +104,7 @@ export function OwnVoiceService() {
     setState('testing')
     try {
       const { pcm, rate } = await fetchOwnSpeech('Your own voice service is working.', 'oa:' + first, {})
-      const url = URL.createObjectURL(new Blob([encodeWav(pcm, rate)], { type: 'audio/wav' }))
-      testAudio.src = url
-      await testAudio.play()
+      await playSample({ pcm, rate })
       setState('ok')
     } catch (e) {
       const host = ownHost() || 'The voice service'
@@ -146,6 +195,7 @@ export function VoiceCard({ Card }) {
             </Field>
           </>
         )}
+      <RimeService />
       <OwnVoiceService />
     </Card>
   )

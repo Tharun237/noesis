@@ -6,6 +6,7 @@ import { muxOggOpus, unpackPackets } from './audio-format.js'
 import { VISUAL_KINDS } from './text.js'
 import { LANGS } from './lang.js'
 import { activeEngine, builtInOnly, pickSystemVoice } from './engine.js'
+import { isMeteredVoice } from './cloudvoice.js'
 import { library, getDoc, loadDoc, patch, onSegment, setPriority, kickVoice, secPerChar, onRemotePos, readiness, nextInQueue, audioMatches, ensureFresh, setSounding, onReread, isVoiced, madeAhead, docPace, keyWaitOf, clearHold } from './library.js'
 import { toast, openSheet } from './nav.js'
 import { wordWeights } from './words.js'
@@ -116,6 +117,7 @@ function track(withTime) {
     }
     player.set({ i, t: t - current.starts[k], word: 0 })
     savePosition()
+    if (isMeteredVoice(getDoc(p.id)?.voice)) kickVoice() // made as you listen: the lead is topped up as it is used
   } else if (withTime) player.set({ t: t - current.starts[k] })
 }
 

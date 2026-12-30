@@ -1,4 +1,4 @@
-// Cloud voices: NVIDIA Magpie (M10, through Noesis's relay), Google Gemini (with the customer's own Gemini key,
+// Cloud voices: Rime and NVIDIA Magpie (through Noesis's relay, with the customer's own key), Google Gemini (with the customer's own Gemini key,
 // straight from the browser to Google) and the customer's own OpenAI-protocol voice service (M11, also direct).
 // A cloud voice produces the same stored audio as a Piper voice; only where the samples come from differs.
 import { LANGS } from './lang.js'
@@ -11,7 +11,11 @@ export const NV_TRUTH = "Made online by NVIDIA: the text travels through Noesis'
 
 export const GM_TRUTH = 'Made online by Google Gemini, with your own Gemini key: the text goes straight from this device to Google. The audio is kept on this device and plays offline.'
 
-export const isCloudVoice = (id = '') => typeof id === 'string' && (id.startsWith('nv:') || id.startsWith('oa:') || id.startsWith('gm:'))
+export const RIME_TRUTH = "Made online by Rime, with your own Rime key: the text travels through Noesis's relay to Rime. The audio is kept on this device and plays offline."
+
+export const isCloudVoice = (id = '') => typeof id === 'string' && /^(nv|oa|gm|rm):/.test(id)
+// Rime bills by the minute of audio, so its books are made only as they are listened to (library.js).
+export const isMeteredVoice = (id = '') => String(id).startsWith('rm:')
 
 // Gemini's prebuilt voices (ai.google.dev/gemini-api/docs/speech-generation, read 16 October 2026). Each speaks
 // whatever language the text is in (130+), so they are offered for every document.
@@ -21,6 +25,11 @@ export const GEMINI_VOICES = ['Zephyr', 'Puck', 'Charon', 'Kore', 'Fenrir', 'Led
 // The middle part is mapped back to a LANGS key (case-insensitive); unknown codes keep their text.
 // 'oa:nova' → { name: 'nova', lang: null }: a custom voice has no language of its own.
 export function cloudVoiceInfo(id = '') {
+  if (String(id).startsWith('rm:')) { // 'rm:en.astra' → { name: 'Astra', speaker: 'astra', lang: 'en' }
+    const [lang, ...rest] = String(id).slice(3).split('.')
+    const speaker = rest.join('.')
+    return { name: speaker.replace(/(^|_)\w/g, m => m.toUpperCase()).replace(/_/g, ' '), speaker, lang }
+  }
   if (String(id).startsWith('oa:')) return { name: String(id).slice(3), lang: null }
   if (String(id).startsWith('gm:')) return { name: String(id).slice(3), lang: null }
   const full = String(id).startsWith('nv:') ? String(id).slice(3) : String(id)
@@ -131,6 +140,7 @@ export function ownHost(base) {
 // The exact truth line for a cloud voice, with the real host for a custom voice.
 export function cloudTruth(id, host) {
   if (String(id).startsWith('gm:')) return GM_TRUTH
+  if (String(id).startsWith('rm:')) return RIME_TRUTH
   if (String(id).startsWith('oa:')) {
     const h = host || ownHost()
     return `Made online by ${h || 'your voice service'}: the text goes straight from this device to that address. The audio is kept on this device and plays offline.`
@@ -295,6 +305,7 @@ function waitOnline(signal) {
 // pre-worded 'Couldn't reach …' message for the stage. 401/403/404 throw a sentence the customer can act on.
 export async function cloudSynthesize(text, voiceId, { signal, onRetry } = {}) {
   if (String(voiceId).startsWith('gm:')) return geminiSynthesize(text, String(voiceId).slice(3), { signal, onRetry })
+  if (String(voiceId).startsWith('rm:')) return rimeSynthesize(text, voiceId, { signal, onRetry })
   if (String(voiceId).startsWith('oa:')) {
     for (let attempt = 0; ; attempt++) {
       if (signal?.aborted) throw signal.reason || new Error('Aborted')
@@ -385,6 +396,87 @@ export async function cloudSynthesize(text, voiceId, { signal, onRetry } = {}) {
     if (res.status === 401 || res.status === 403) throw Object.assign(new Error('NVIDIA did not accept the key. Check it in Settings.'), { status: res.status })
     const detail = new TextDecoder().decode(body)
     throw Object.assign(new Error(detail.trim().slice(0, 300) || `NVIDIA error ${res.status}`), { status: res.status })
+  }
+}
+
+// ── Rime ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+// Coda voices with the customer's own Rime key, through /api/rime (Rime answers no web page). WAV comes back.
+export const RIME_MAX_CHARS = 1000 // Rime's documented limit for one request
+const RIME_LANGS = { eng: 'en', spa: 'es', fra: 'fr', ger: 'de', ita: 'it', por: 'pt', hin: 'hi', jpn: 'ja', ara: 'ar' }
+const rimeKey = () => String(settings.get().rimeKey || '').trim()
+const rimeRefused = status => Object.assign(new Error('Rime did not accept the key. Check it in Settings → Voice.'), { status })
+const rimeUnavailable = status => Object.assign(
+  new Error('Rime is not responding. Retrying shortly. Audio already saved on this device still plays.'),
+  { status, retryAfterMs: 30_000, until: Date.now() + 30_000, providerUnavailable: true },
+)
+const rimeFetch = (path, init = {}) => boundedFetch('/api/rime/' + path, { ...init, headers: { authorization: `Bearer ${rimeKey()}`, ...init.headers } }, () => rimeUnavailable(504))
+
+// Rime's catalogue → { en: ['astra', …] }: its flagship voices for each language, or all of them where it has no
+// flagship in that language. Pure.
+export function rimeCatalogue(list = []) {
+  const all = {}, best = {}
+  for (const v of list) {
+    const lang = RIME_LANGS[v?.lang]
+    if (v?.modelId !== 'coda' || !LANGS[lang] || !v.speaker) continue
+    ;(all[lang] ||= []).push(v.speaker)
+    if (v.flagship) (best[lang] ||= []).push(v.speaker)
+  }
+  return Object.fromEntries(Object.keys(all).map(l => [l, [...new Set(best[l] || all[l])].sort()]))
+}
+
+// Read once a day, like NVIDIA's.
+export async function loadRimeVoices({ force = false } = {}) {
+  if (rimeKey().length < 20) return {}
+  const s = settings.get()
+  if (!force && s.rimeVoicesAt && Date.now() - s.rimeVoicesAt < DAY && Object.keys(s.rimeVoices || {}).length) return s.rimeVoices
+  const { res, body } = await rimeFetch('voices')
+  if (res.status === 401 || res.status === 403) throw rimeRefused(res.status)
+  if (!res.ok) throw rimeUnavailable(res.status)
+  const voices = rimeCatalogue(JSON.parse(new TextDecoder().decode(body)))
+  settings.set({ rimeVoices: voices, rimeVoicesAt: Date.now() })
+  return voices
+}
+
+export async function rimeSpeech(text, voiceId, { signal } = {}) {
+  if (rimeKey().length < 20) throw rimeRefused(401)
+  const { speaker, lang } = cloudVoiceInfo(voiceId)
+  const { res, body } = await rimeFetch('speech', {
+    method: 'POST', signal,
+    headers: { 'content-type': 'application/json', accept: 'audio/wav' },
+    body: JSON.stringify({ text: speakable(text), speaker, lang }),
+  })
+  if (res.ok) return parseWav(body)
+  if (res.status === 401 || res.status === 403) throw rimeRefused(res.status)
+  // Payment required: the month's free allowance is used up. Held, not retried sentence after sentence.
+  if (res.status === 402) throw Object.assign(new Error("Rime's voice allowance is used up for now. Choose another voice to keep listening."), { status: 429, until: Date.now() + 6 * 3600_000 })
+  if (res.status >= 500) throw rimeUnavailable(res.status)
+  const detail = new TextDecoder().decode(body)
+  throw Object.assign(new Error(detail.trim().slice(0, 300) || `Rime error ${res.status}`), { status: res.status, retryAfter: (+res.headers.get('retry-after') || 0) * 1000 })
+}
+
+// Paced and patient like the others: waits out a "too many", waits for the network, releases the queue on an outage.
+async function rimeSynthesize(text, voiceId, { signal, onRetry } = {}) {
+  for (let attempt = 0; ; attempt++) {
+    if (signal?.aborted) throw signal.reason || new Error('Aborted')
+    try {
+      const r = await rimeSpeech(text, voiceId, { signal })
+      onRetry?.(null)
+      return r
+    } catch (e) {
+      if (signal?.aborted) throw e
+      if (e instanceof TypeError || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+        onRetry?.('offline')
+        await waitOnline(signal)
+        continue
+      }
+      if (e.status === 429 && !e.until && attempt < 8) {
+        const ms = Math.max(retryMs(attempt), e.retryAfter || 0)
+        onRetry?.(Math.max(1, Math.round(ms / 1000)))
+        await sleep(ms)
+        continue
+      }
+      throw e
+    }
   }
 }
 

@@ -20,7 +20,7 @@ import { clockNow } from './drive.js'
 import { mergePrefs } from './prefsmerge.js'
 
 // the customer's own services: which AI, its key and model, and their own voice service
-export const SERVICES = ['aiProvider', 'geminiKey', 'geminiModel', 'nvidiaKey', 'nvidiaModel', 'nvidiaVision', 'customBase', 'customKey', 'customModel', 'customVision', 'voiceBase', 'voiceKey', 'voiceModel', 'voiceNames', 'describeFigures', 'aiNarration']
+export const SERVICES = ['aiProvider', 'geminiKey', 'geminiModel', 'nvidiaKey', 'nvidiaModel', 'nvidiaVision', 'rimeKey', 'customBase', 'customKey', 'customModel', 'customVision', 'voiceBase', 'voiceKey', 'voiceModel', 'voiceNames', 'describeFigures', 'aiNarration']
 // how they listen and read
 export const CHOICES = ['voiceTone', 'skipVisuals', 'mode', 'view', 'ambientMode', 'ambientVolume', 'haptics', 'lockScreenWords', 'readFont', 'readSize', 'readLeading', 'readWidth', 'justify', 'wordHighlight', 'tocOpen', 'readerView', 'focusWpm', 'invertPages']
 export const FOLLOW = ['speed', 'voice', 'sort', 'autoplayNext', 'archiveFinished', 'listenGoal', ...SERVICES, ...CHOICES]

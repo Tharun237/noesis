@@ -63,6 +63,17 @@ function cloudFor(lang) {
   })
 }
 
+// Rime's voices, with the customer's own Rime key, once its catalogue has been read (cloudvoice.js loadRimeVoices).
+function rimeFor(lang) {
+  let s
+  try { s = settings.get() } catch { return [] }
+  if (String(s.rimeKey || '').trim().length < 20) return []
+  return (s.rimeVoices?.[lang] || []).map(speaker => {
+    const id = `rm:${lang}.${speaker}`
+    return { id, name: cloudVoiceInfo(id).name, accent: 'Rime · online', g: undefined, license: 'Rime', lang, cloud: true }
+  })
+}
+
 // Gemini's voices, with the customer's own Gemini key: each speaks the language of the text, so every document has them.
 function geminiFor(lang) {
   let s
@@ -83,8 +94,8 @@ function customFor() {
   return names.map(n => ({ id: 'oa:' + n, name: n, accent: `${host} · online`, g: undefined, license: 'Own voice', lang: null, cloud: true }))
 }
 
-export const voicesFor = lang => [...VOICES.filter(v => v.lang === lang), ...cloudFor(lang), ...geminiFor(lang), ...customFor()]
-// On-device first, then NVIDIA, then Gemini, then the customer's own voices last: an `oa:` voice is the default
+export const voicesFor = lang => [...VOICES.filter(v => v.lang === lang), ...rimeFor(lang), ...cloudFor(lang), ...geminiFor(lang), ...customFor()]
+// On-device first, then Rime, then NVIDIA, then Gemini, then the customer's own voices last: an `oa:` voice is the default
 // only when nothing else exists for that language.
 export const defaultVoiceFor = lang => voicesFor(lang)[0]?.id ?? null
 export const isVoice = id => VOICES.some(v => v.id === id) || isCloudVoice(id)

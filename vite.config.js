@@ -4,6 +4,7 @@ import { PLAIN_PAGES } from './tools/pages.mjs' // writes the plain search pages
 import react from '@vitejs/plugin-react'
 import { VitePWA } from 'vite-plugin-pwa'
 import { handleFetch } from './functions/api/fetch.js'
+import { handleRime } from './functions/api/rime/[[path]].js'
 import { handleDevDrive } from './server/devdrive.js'
 import { handleAuth } from './server/auth.js'
 import pkg from './package.json' with { type: 'json' }
@@ -49,6 +50,7 @@ const apiInDev = {
     })
     route('/api/fetch', req => handleFetch(req))
     route('/api/auth', handleAuth)
+    route('/api/rime', handleRime)
     route('/api/devdrive', handleDevDrive)
   },
 }
