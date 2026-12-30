@@ -7,7 +7,7 @@ import { VISUAL_KINDS } from './text.js'
 import { LANGS } from './lang.js'
 import { activeEngine, builtInOnly, pickSystemVoice } from './engine.js'
 import { isMeteredVoice } from './cloudvoice.js'
-import { library, getDoc, loadDoc, patch, onSegment, setPriority, kickVoice, secPerChar, onRemotePos, readiness, nextInQueue, audioMatches, ensureFresh, setSounding, onReread, isVoiced, madeAhead, docPace, keyWaitOf, clearHold } from './library.js'
+import { library, getDoc, loadDoc, patch, onSegment, setPriority, kickVoice, secPerChar, onRemotePos, readiness, nextInQueue, audioMatches, ensureFresh, setSounding, onReread, isVoiced, madeAhead, docPace, keyWaitOf, clearHold, computerVoiced } from './library.js'
 import { toast, openSheet } from './nav.js'
 import { wordWeights } from './words.js'
 import { flushNow } from './sync.js'
@@ -414,7 +414,7 @@ export async function play() {
   // comes after an await, and nothing here needs to wait.
   if (!system() && !p.waiting && p.gate == null && audio.src && covers(current, p.id, p.i)) audio.play().catch(playFailed)
   maybeLockTip()
-  if (!eager.has(p.id) && !(await gateCheck())) {
+  if (!eager.has(p.id) && !computerVoiced(getDoc(p.id)) && !(await gateCheck())) {
     audio.pause()
     pendingStart = true
     player.set({ playing: false })

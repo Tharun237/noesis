@@ -12,6 +12,7 @@ const WORDS = {
   ask: ['Make the whole audio now?'],
   ready: ['✓ Ready to listen', 'The rest of this book is made. Your computer can be off.'],
   working: ['● Your computer is working'],
+  queued: ['Waiting its turn'],
   asked: ['Asked your computer', 'It starts within a few minutes if your computer is on.'],
   paused: ['Paused: your computer is not running', 'Nothing is broken. It carries on when your computer is on.'],
 }
@@ -28,6 +29,7 @@ export function ComputerCard({ d, doc }) {
   const [head, said] = WORDS[job.state]
   const line = job.state === 'ask' ? `Your computer makes it: ${waitWords(job.work)} of its time. Then listen anywhere, even with it off.`
     : job.state === 'working' ? `Work left: ${waitWords(job.work)}. ${job.aheadSecs >= 60 ? `Ready to play now: ${waitWords(job.aheadSecs)}.` : 'The first minutes are being made.'}`
+    : job.state === 'queued' ? `Your computer is making “${job.after}” first. This one starts by itself after it. Press Play to hear it now.`
     : job.state === 'paused' && job.here ? 'The voice on this computer is not answering. Restart the computer and it carries on.'
     : said
   return (
@@ -36,7 +38,7 @@ export function ComputerCard({ d, doc }) {
       {(job.state === 'working' || job.state === 'paused') && <Progress value={job.share} />}
       <div style={{ fontSize: 13, color: T.sub, lineHeight: 1.5 }}>{line}{job.state === 'ask' && job.replaces ? ' This replaces the audio already made for this book.' : ''}</div>
       {job.state === 'ask' && <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}><Button kind="primary" onClick={prepare}>Prepare whole book</Button><Button onClick={() => stopPreparing(d.id)}>Not now</Button></div>}
-      {(job.state === 'working' || job.state === 'paused' || job.state === 'asked') && <div><Button onClick={() => stopPreparing(d.id)}>Stop preparing</Button></div>}
+      {['working', 'queued', 'paused', 'asked'].includes(job.state) && <div><Button onClick={() => stopPreparing(d.id)}>Stop preparing</Button></div>}
     </div>
   )
 }

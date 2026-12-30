@@ -11,6 +11,7 @@ test('a book says what is happening to it, never nothing', () => {
   assert.equal(computerState({ ...base, prepare: now - QUIET_MS * 2 }), 'paused')
   assert.equal(computerState({ ...base, prepare: now - QUIET_MS * 2, heard: now - 1000 }), 'working')
   assert.equal(computerState({ ...base, prepare: now, here: true }), 'working')
+  assert.equal(computerState({ ...base, prepare: now, here: true, queued: true }), 'queued')
   assert.equal(computerState({ ...base, prepare: now, here: true, stuck: true }), 'paused')
 })
 test('only an address on the computer itself counts as the computer', () => {

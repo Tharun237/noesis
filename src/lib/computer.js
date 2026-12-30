@@ -15,14 +15,15 @@ export function makingRole() {
 export const onPhone = () => /Android|iPhone|iPad/i.test(globalThis.navigator?.userAgent || '')
 export const QUIET_MS = 15 * 60_000 // a computer not heard from for this long is taken to be off
 
-// → 'ask' | 'off' | 'ready' | 'working' | 'asked' | 'paused'
+// → 'ask' | 'off' | 'ready' | 'working' | 'queued' | 'asked' | 'paused'
 // prepare: when it was asked for (0 = "Not now", undefined = never asked). left: sentences still to make from the
 // listener's place. heard: when the computer last sent audio. here: this device is the computer; stuck: its voice
 // is not answering.
-export function computerState({ prepare, left, heard = 0, here, stuck, now }) {
+export function computerState({ prepare, left, heard = 0, here, stuck, queued, now }) {
   if (!left) return 'ready'
   if (prepare === undefined) return 'ask'
   if (!prepare) return 'off'
+  if (queued && !(here && stuck)) return 'queued'
   if (here) return stuck ? 'paused' : 'working'
   if (heard && now - heard < QUIET_MS) return 'working'
   return now - prepare < QUIET_MS ? 'asked' : 'paused'

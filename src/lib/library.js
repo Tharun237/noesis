@@ -207,16 +207,19 @@ function saveDurs(id) {
 function makeLoop(step) {
   let running = false
   let wake = null
+  let kicked = false // a kick that lands while a step is looking must not be lost: Play then waited for ever
   const kick = () => {
+    kicked = true
     if (wake) { const w = wake; wake = null; w() }
     if (running) return
     running = true
     ;(async () => {
       for (;;) {
         let more = false
+        kicked = false
         // A loop that dies on one bad document would silently stop all future work; log and carry on.
         try { more = await step() } catch (e) { console.error('Noesis worker loop:', e) }
-        if (more) continue
+        if (more || kicked) continue
         await new Promise(r => { wake = r })
       }
     })()
@@ -437,7 +440,7 @@ const laterOf = id => holdOf(later, id)?.until || 0
 const needKey = new Map() // id → { voice, words }: the words the book shows
 // A voice served by the customer's own computer (localhost) cannot be asked from their phone: nothing is made
 // there, and what the computer made arrives through their Drive (soundshare.js).
-const computerVoiced = d => String(d?.voice).startsWith('oa:') && isLocalAddress(settings.get().voiceBase)
+export const computerVoiced = d => String(d?.voice).startsWith('oa:') && isLocalAddress(settings.get().voiceBase)
 const madeOnComputer = d => computerVoiced(d) && onPhone()
 const ON_COMPUTER = 'Waiting for your computer. Nothing is broken.'
 // The voice a book is prepared in: the one it has if that is already the computer's, else the livelier one.
@@ -468,8 +471,12 @@ export function computerJob(d, c) {
   const here = !onPhone() && role !== 'viewer'
   const heard = Math.max(0, ...soundNames(SOUND).filter(k => parseSound(k).id === d.id).map(soundAt))
   const pace = docPace(d)
+  // the book asked for before this one that still has audio to make from where it is being listened to
+  const unmade = x => { const set = voicedSet(x.id); for (let i = x.pos || 0; i < x.total; i++) if (!set.has(i)) return true; return false }
+  const before = d.prepare > 0 && library.get().docs.find(x => x.id !== d.id && x.prepare > 0 && x.prepare < d.prepare && !x.archived && !x.finished && x.status === 'voicing' && computerVoiced(x) && unmade(x))
   return {
-    state: computerState({ prepare: d.prepare, left, heard, here, stuck: here && /^Couldn't reach/.test(d.stage || ''), now: Date.now() }),
+    state: computerState({ prepare: d.prepare, left, heard, here, stuck: here && /^Couldn't reach/.test(d.stage || ''), queued: !!before, now: Date.now() }),
+    after: before?.title,
     here, share: n > from ? 1 - left / (n - from) : 1, aheadSecs: madeAhead(d, c, from).ahead,
     work: (chars * secPerChar(d)) / (computerVoiced(d) && pace.sure ? Math.max(0.1, pace.x) : COMPUTER_SPEED),
     replaces: !computerVoiced(d) && made.size > 0,
@@ -526,10 +533,12 @@ async function nextVoiceJob(service) {
   const pc = pd?.status === 'voicing' ? await loadDoc(p.id) : null
   const ahead = !!pc && madeAhead(pd, pc, p.i)
   const enough = !!ahead && (ahead.ahead >= LEAD_S || ahead.i >= pc.segs.length) // ahead.i: made to the end from here
-  const rank = d => (d.id === p?.id ? (enough ? 2 : 0) : 1)
+  const rank = d => computerVoiced(d) ? (d.id === p?.id && p.playing && !enough ? 0 : 1)
+    : d.id === p?.id ? (enough ? 2 : 0) : 1
+  const asked = d => (d.prepare > 0 ? d.prepare : Number.MAX_SAFE_INTEGER)
   const left = d => (d.total || 0) - (d.done || 0)
   const docs = library.get().docs.filter(d => d.status === 'voicing' && !rewriting.has(d.id) && d.voice != null && serviceOf(d.voice) === service)
-    .sort((a, b) => rank(a) - rank(b) || left(a) - left(b) || a.createdAt - b.createdAt)
+    .sort((a, b) => rank(a) - rank(b) || (computerVoiced(a) && computerVoiced(b) ? asked(a) - asked(b) : left(a) - left(b)) || a.createdAt - b.createdAt)
   for (const d of docs) {
     if (laterOf(d.id) > Date.now()) continue // its online voice could not be reached a moment ago: the others go first
     if (madeOnComputer(d) || keyWaitOf(d.id)) continue // its voice cannot be asked here
@@ -539,7 +548,7 @@ async function nextVoiceJob(service) {
       continue
     }
     const onlyAsked = computerVoiced(d)
-    if (onlyAsked && (!maker || (!(d.prepare > 0 && role !== 'viewer') && !(d.id === p?.id && p.playing)))) continue
+    if (onlyAsked && (!maker || (d.archived && d.id !== p?.id) || (!(d.prepare > 0 && role !== 'viewer') && !(d.id === p?.id && p.playing)))) continue
     const c = await loadDoc(d.id)
     if (!c) continue
     const set = voicedSet(d.id)

@@ -74,7 +74,7 @@ export function PlayerBar({ wide, full }) {
   const readyLine = madeSecs > 0 ? `${fmtWait(madeSecs)} ready` : null
   // the same words as the card on the book (ComputerCard.jsx): in Pages view the card is scrolled away
   const job = !sys && c ? computerJob(d, c) : null
-  const state = job && { working: 'Your computer is working', asked: 'Asked your computer', paused: 'Paused: computer not running', ready: 'Whole book ready' }[job.state]
+  const state = job && { working: 'Your computer is working', queued: 'Waiting its turn', asked: 'Asked your computer', paused: 'Paused: computer not running', ready: 'Whole book ready' }[job.state]
   const status = [state, readyLine].filter(Boolean).join(' · ') || null
   const offer = (job?.state === 'ask' || job?.state === 'off') && (
     <button type="button" data-press="" onClick={() => { if (!notifyAsked()) askNotify(); prepareOnComputer(d.id).catch(e => toast(e.message)) }}
