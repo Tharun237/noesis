@@ -76,6 +76,33 @@ try {
   }, first)
   check('a deletion on A reaches B, and its text is taken out of the folder', left === 0, `${left} parts of it left`)
 
+  // A device that synced on an older version of the app read a setting it did not know (a new service's key),
+  // dropped it, and never read that record again: the customer was asked for the key a second time (30 December 2026).
+  const key = 'r'.repeat(40)
+  await a.lib(`m.settings.settings.set({ rimeKey: '${key}' })`); await a.sync()
+  await b.until('the key to reach device B', async () => { await b.sync(); return (await b.lib('m.settings.settings.get().rimeKey')) === key })
+  await b.page.evaluate(async () => { // make B what the older version left behind: read, but the key not kept
+    for (const k of Object.keys(localStorage)) {
+      if (!/noesis\.(settings|prefs\.at)/.test(k)) continue
+      const v = JSON.parse(localStorage.getItem(k)); delete v.rimeKey; localStorage.setItem(k, JSON.stringify(v))
+    }
+    const done = r => new Promise((ok, no) => { r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error) })
+    for (const { name } of await indexedDB.databases()) {
+      if (!name.startsWith('noesis-sync')) continue
+      const db = await done(indexedDB.open(name))
+      for (const store of db.objectStoreNames) {
+        const state = await done(db.transaction(store).objectStore(store).get('state'))
+        if (!state) continue
+        delete state.knows
+        await done(db.transaction(store, 'readwrite').objectStore(store).put(state, 'state'))
+      }
+      db.close()
+    }
+  })
+  await b.page.reload(); await sleep(6000); await b.sync()
+  const keyOnB = await b.lib('m.settings.settings.get().rimeKey')
+  check('a key skipped by an older version of the app is read again after the update', keyOnB === key, keyOnB ? '' : 'device B still has no key')
+
   // the folder emptied behind a device's back (the customer chose "Delete hidden app data" in Drive): the next
   // round puts the library back instead of failing on files that are no longer there
   const emptied = await a.page.evaluate(async () => {

@@ -20,7 +20,7 @@ import { bookStart } from '../ingest/front.js'
 import { READER } from '../ingest/pdftext.js'
 import { carrier } from './carry.js'
 import { mergeMarks, sameMarks, carryMarks } from './marks.js'
-import { prefsSnapshot, applyPrefs, quietly, offerPrefs } from './prefs.js'
+import { prefsSnapshot, applyPrefs, quietly, offerPrefs, FOLLOW } from './prefs.js'
 import { muxOggOpus, unpackPackets, wav } from './audio-format.js'
 import { touch, touchAfter, configureSync, startSync, downloadContent, downloadOriginal, account, deviceName } from './sync.js'
 
@@ -1148,6 +1148,7 @@ export function fetchOriginal(id) {
 }
 
 const syncHooks = {
+  knows: FOLLOW.join(), // the settings this version can take in (sync.js)
   // the files to send, the book being listened to first
   originals: async () => [...library.get().docs].filter(d => inLibrary(d) && d.kind === 'pdf' && !d.from && !d.deleted).sort((a, b) => (b.lastPlayed || 0) - (a.lastPlayed || 0)).map(d => d.id),
   original: async id => (await db.getSource(id))?.blob || null,

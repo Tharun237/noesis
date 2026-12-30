@@ -60,10 +60,13 @@ let urgent = false // a pause arrived while a flush was in flight: push again ri
 let early = {} // edits made before the account check finished (e.g. at boot); merged in when sync starts
 let merged = {} // k → the version of a MERGED record in the folder this device has merged (or written itself)
 
-const persist = () => uid && set('state', { uid, cursor, clock, dirty, ids, merged }, store)
+const persist = () => uid && set('state', { uid, cursor, clock, dirty, ids, merged, knows: hooks?.knows }, store)
 const pipe = async (bytes, stream) => new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer())
 
 export const configureSync = h => { hooks = h }
+// A version of the app that did not know a setting read the record, dropped it, and marked the record merged.
+// So a record counts as merged only if it was read by an app that knew the same settings (hooks.knows).
+const mergedBy = saved => (saved.knows === hooks?.knows ? saved.merged || {} : {})
 
 export function touch(k, at = drive.clockNow()) {
   clock[k] = Math.max(clock[k] || 0, at)
@@ -406,7 +409,7 @@ export async function startSync() {
   const mine = id => saved?.uid === id && saved.ids // state from before the library moved to Drive has no ids: start again
   if (me === null) { // offline: keep syncing with the account we last knew about
     if (saved?.uid && saved.ids) {
-      ({ uid, cursor, clock, dirty, ids } = saved); merged = saved.merged || {}
+      ({ uid, cursor, clock, dirty, ids } = saved); merged = mergedBy(saved)
       mergeEarly()
     }
     account.set({ checked: true, reachable: false })
@@ -418,7 +421,7 @@ export async function startSync() {
   if (me.user && takeShelf(me.user.id)) { location.reload(); return new Promise(() => {}) }
   account.set({ user: me.user, checked: true, reachable: true })
   if (!me.user) return
-  if (mine(me.user.id)) { ({ uid, cursor, clock, dirty, ids } = saved); merged = saved.merged || {} }
+  if (mine(me.user.id)) { ({ uid, cursor, clock, dirty, ids } = saved); merged = mergedBy(saved) }
   else await resetFor(me.user.id)
   // Every time the app is opened it looks at the WHOLE folder, not only at what changed since its mark. The
   // mark is a convenience for the rounds in between; it is not to be believed across a launch. A version of
