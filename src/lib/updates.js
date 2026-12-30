@@ -2,7 +2,7 @@
 // Rule: never interrupt listening or document processing. Switch at a safe moment:
 //   · right after launch, before the user has done anything, or
 //   · when the app goes to the background with nothing playing or being prepared.
-// Checks for new versions on launch, every 30 minutes, and whenever the app comes back to the foreground.
+// Checks for new versions on launch, every 5 minutes, and whenever the app comes back to the foreground.
 //
 // That is the automatic way, and it is the way that should always work. Tharun, 13 October 2026: "sometimes
 // the app is not updating itself ... the automating thing should always exist and should be working super
@@ -22,7 +22,7 @@ import { ui, toast } from './nav.js'
 import { createStore } from './store.js'
 import { shouldSwitch, newerBuild } from './update-policy.js'
 
-const CHECK_EVERY = 30 * 60 * 1000
+const CHECK_EVERY = 5 * 60 * 1000
 const FLAG = 'noesis.updated'
 const STUCK = 'noesis.update.stuck' // the newer build a launch saw and did not get
 const ANSWER_MS = 8000 // how long the question "what is the newest build" may go unanswered
@@ -35,8 +35,8 @@ let apply = null
 // status: idle | checking | getting | ready | current | unreachable. latest: the newest build's stamp, once known.
 export const updateState = createStore({ status: 'idle', latest: null })
 
-addEventListener('pointerdown', () => { interacted = true }, { once: true, capture: true })
-addEventListener('keydown', () => { interacted = true }, { once: true, capture: true })
+let touchedAt = startedAt
+for (const type of ['pointerdown', 'keydown', 'wheel', 'touchmove']) addEventListener(type, () => { interacted = true; touchedAt = Date.now() }, { capture: true, passive: true })
 
 const safeNow = () => shouldSwitch({
   playing: player.get().playing,
@@ -47,6 +47,7 @@ const safeNow = () => shouldSwitch({
   interacted,
   sinceLaunch: Date.now() - startedAt,
   hidden: document.visibilityState === 'hidden',
+  idle: Date.now() - touchedAt,
 })
 
 function maybeApply() {
@@ -106,6 +107,7 @@ export function startUpdates() {
   })
   document.addEventListener('visibilitychange', maybeApply)
   player.sub(maybeApply)
+  setInterval(maybeApply, 15_000) // an app left open and untouched raises no event of its own
   void atLaunch()
 }
 

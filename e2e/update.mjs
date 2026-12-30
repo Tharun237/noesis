@@ -102,6 +102,19 @@ try {
   await page.getByRole('button', { name: /Check for updates/ }).click()
   const current = await page.waitForFunction(() => document.body.innerText.includes('This is the newest version.'), null, { timeout: 20000 }).then(() => true, () => false)
   check('asked again with nothing newer, it says this is the newest version', idle && current)
+  // ── left open in front, nothing playing, nobody touching it ──
+  await page.reload()
+  await page.waitForFunction(() => navigator.serviceWorker.controller, null, { timeout: 20000 })
+  await sleep(21_000) // past the just-launched moment
+  await page.mouse.click(5, 5)
+  await page.evaluate(() => { window.__marker = 'left-open' })
+  build()
+  await page.evaluate(async () => (await navigator.serviceWorker.getRegistration()).update())
+  await sleep(30_000)
+  const early = await page.evaluate(() => window.__marker)
+  let gone = false
+  for (const end = Date.now() + 75_000; !gone && Date.now() < end; await sleep(3000)) gone = await page.evaluate(() => !window.__marker).catch(() => false)
+  check('left open and untouched, it updates itself after about a minute, not before', early === 'left-open' && gone)
 } finally {
   await browser.close()
   stopServer()

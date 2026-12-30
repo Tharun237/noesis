@@ -19,3 +19,10 @@ test('newerBuild: a later stamp is newer, the same or an unknown one is not', as
   assert.equal(newerBuild(null, '2026-10-13T00:00:00.000Z'), false)
   assert.equal(newerBuild(undefined, undefined), false)
 })
+
+test('an app left open in front switches after a minute untouched, but never while listening', () => {
+  const open = { ...base, interacted: true, sinceLaunch: 3_600_000 }
+  assert.equal(shouldSwitch({ ...open, idle: 59_000 }), false)
+  assert.equal(shouldSwitch({ ...open, idle: 60_000 }), true)
+  assert.equal(shouldSwitch({ ...open, idle: 60_000, playing: true }), false)
+})
