@@ -4,11 +4,12 @@ import { T } from '../theme.js'
 import { useStore } from '../lib/store.js'
 import { go, openSheet, toast } from '../lib/nav.js'
 import { settings } from '../lib/settings.js'
-import { library, loadDoc, toggleMark, keyWaitOf, madeAhead } from '../lib/library.js'
+import { library, loadDoc, toggleMark, keyWaitOf, madeAhead, computerJob, prepareOnComputer } from '../lib/library.js'
 import { player, toggle, nextSentence, prevSentence, setRate, hearRate, setSleep, seekTime, timeline } from '../lib/player.js'
 import { speedLabel } from '../lib/speed.js'
 import { waitWords } from '../lib/readiness-math.js'
 import { SpeedSlider } from './SpeedSlider.jsx'
+import { askNotify, notifyAsked } from '../lib/ready.js'
 import { activeEngine, useHeardVoice } from '../lib/engine.js'
 import { engine, voiceWait } from '../lib/tts.js'
 import { voiceName } from '../lib/voices.js'
@@ -71,13 +72,21 @@ export function PlayerBar({ wide, full }) {
   // runs on another device, "when can I stop the computer" has no other answer).
   const madeSecs = !sys && d.status === 'voicing' && c ? atPace(madeAhead(d, c, i).ahead, rate) : 0
   const readyLine = madeSecs > 0 ? `${fmtWait(madeSecs)} ready` : null
+  // the same words as the card on the book (ComputerCard.jsx): in Pages view the card is scrolled away
+  const job = !sys && c ? computerJob(d, c) : null
+  const state = job && { working: 'Your computer is working', asked: 'Asked your computer', paused: 'Paused: computer not running', ready: 'Whole book ready' }[job.state]
+  const status = [state, readyLine].filter(Boolean).join(' · ') || null
+  const offer = (job?.state === 'ask' || job?.state === 'off') && (
+    <button type="button" data-press="" onClick={() => { if (!notifyAsked()) askNotify(); prepareOnComputer(d.id).catch(e => toast(e.message)) }}
+      style={{ border: `1px solid ${T.border}`, borderRadius: T.r.pill, background: T.surface, color: T.text, fontFamily: T.font, fontSize: 12, fontWeight: 600, padding: '6px 12px', cursor: 'pointer' }}>Prepare whole book</button>
+  )
   const waitTone = keyWait || engErr ? T.danger : T.sub
   const spin = (waiting || gate != null) && !keyWait && !engErr
 
   const scrubber = (
     <div style={{ display: 'grid', gap: 2 }}>
       {(waiting || keyWait || engErr || vWait) && waitText && <div style={{ fontSize: 12, color: waitTone, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{waitText}</div>}
-      {!waitText && readyLine && <div style={{ fontSize: 12, color: T.sub, textAlign: 'center', fontFamily: T.mono }}>{readyLine}</div>}
+      {!waitText && (status || offer) && <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 10, fontSize: 12, color: job?.state === 'paused' ? T.danger : T.sub, fontFamily: T.mono }}>{status}{offer}</div>}
       <div style={{ display: 'flex', alignItems: 'center', gap: 12, fontFamily: T.mono, fontSize: 11.5, color: T.sub }}>
       <span style={{ minWidth: 52, whiteSpace: 'nowrap', flexShrink: 0 }}>{fmtTime(elapsed)}</span>
       <ArcScrubber d={d} value={shown} max={total} disabled={!c} onChange={setDrag} onCommit={v => { if (drag !== null) { seekTime(v); setDrag(null) } }} />
@@ -86,7 +95,7 @@ export function PlayerBar({ wide, full }) {
     </div>
   )
 
-  if (!wide && !full) return <MiniPlayer d={d} progress={total ? pos / total : 0} voiceLabel={voiceLabel} waitText={waitText || readyLine} spin={spin} left={left} sleepLine={sleepLine} />
+  if (!wide && !full) return <MiniPlayer d={d} progress={total ? pos / total : 0} voiceLabel={voiceLabel} waitText={waitText || status} spin={spin} left={left} sleepLine={sleepLine} />
 
   return (
     <motion.div layoutRoot {...playerEnter()}
