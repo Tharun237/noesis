@@ -447,6 +447,17 @@ const computerVoice = () => {
 }
 // ponytail: the speed measured on Tharun's laptop (30 December 2026), used until this device has its own measure
 const COMPUTER_SPEED = 0.7
+// One window makes the computer's audio: two open windows voiced the same book twice. The one the customer is
+// looking at takes over (it is where Prepare was pressed); when it closes, one still open carries on.
+let maker = !globalThis.navigator?.locks
+function claimMaking(steal) {
+  navigator.locks.request('noesis-maker', steal ? { steal: true } : {}, () => { maker = true; kickVoice(); return new Promise(() => {}) })
+    .catch(() => { maker = false; claimMaking(false) }) // taken by another window: wait to get it back
+}
+if (globalThis.navigator?.locks && typeof addEventListener === 'function') {
+  setTimeout(() => claimMaking(false))
+  addEventListener('focus', () => { if (!maker) claimMaking(true) })
+}
 // What the card on a book says (computer.js). null: there is no computer voice, or nothing to say.
 export function computerJob(d, c) {
   if (!computerVoice() || !d || !c || d.trial || !(d.status === 'voicing' || (d.status === 'ready' && d.prepare))) return null
@@ -527,7 +538,7 @@ async function nextVoiceJob(service) {
       continue
     }
     const onlyAsked = computerVoiced(d)
-    if (onlyAsked && !(d.prepare > 0) && !(d.id === p?.id && p.playing)) continue
+    if (onlyAsked && (!maker || (!(d.prepare > 0) && !(d.id === p?.id && p.playing)))) continue
     const c = await loadDoc(d.id)
     if (!c) continue
     const set = voicedSet(d.id)
