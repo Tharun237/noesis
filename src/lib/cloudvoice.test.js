@@ -199,3 +199,8 @@ test('what NVIDIA refuses is left out of what it is sent: < > { } (18 November 2
   assert.equal(speakable('Wrap it in <b>bold</b> or {x: 1}.'), 'Wrap it in b bold /b or x: 1 .')
   assert.equal(speakable('Plain prose stays as it is.'), 'Plain prose stays as it is.')
 })
+
+test('missing voice settings make a book wait; a sentence is never saved as silent for it', () => {
+  // no status 400: that means "this text was refused" and stored 1,091 silent sentences (30 December 2026)
+  assert.throws(() => buildOwnRequest('Hello.', 'calm', '', ''), e => e.until > Date.now() && e.status !== 400)
+})

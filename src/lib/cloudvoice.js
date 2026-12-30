@@ -155,7 +155,7 @@ export function buildOwnRequest(text, voiceName, base, model, key = '') {
   const clean = cleanBase(base)
   const m = String(model || '').trim()
   const voice = String(voiceName || '').trim()
-  if (!clean || !m || !voice) throw Object.assign(new Error('Enter the address, model and at least one voice in Settings → Voice.'), { status: 400 })
+  if (!clean || !m || !voice) throw Object.assign(new Error('Enter the address, model and at least one voice in Settings → Voice.'), { until: Date.now() + 60_000 }) // waits: never stored as a silent sentence
   return {
     url: `${clean}/audio/speech`,
     method: 'POST',

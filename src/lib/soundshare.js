@@ -55,8 +55,8 @@ export async function share() {
       while (used < ROOM) {
         const run = nextRun(c.segs.length, from, i => made.has(i), covered)
         if (!run) break
-        const sent = await send(d, c, run)
-        if (!sent) { from = run.last + 1; continue }
+        const sent = await send(d, c, run, made)
+        if (!sent.name) { from = sent.next; continue }
         live.push(sent); used += sent.bytes
         from = sent.last + 1
       }
@@ -82,17 +82,19 @@ async function take(d, p, made) {
   if (idxs.length) api.arrived(d.id, idxs, recs)
 }
 
-async function send(d, c, run) {
+// → the pack sent, or { next: where to look from } when nothing was
+async function send(d, c, run, made) {
   const recs = []
   let bytes = 0, secs = 0, i = run.first
   for (; i <= run.last && bytes < PACK_MAX; i++) {
     const rec = await db.getAudio(d.id, i)
-    // a sentence that was not really made (silent, or another voice's) ends the pack before it
-    if (!rec || rec.codec === 'none' || !api.matches(d, rec)) break
+    // another voice's ends the pack before it; one the voice would not say goes too, or the player elsewhere waits on it
+    if (!rec || !api.matches(d, rec)) break
     if (recs.length && bytes + recBytes(rec) > PACK_MAX) break
     recs.push(rec); bytes += recBytes(rec); secs += rec.dur
   }
-  if (!recs.length || (secs < SHORTEST_S && bytes < PACK_MAX / 2 && i < c.segs.length)) return null
+  if (!recs.length) return { next: run.first + 1 }
+  if (secs < SHORTEST_S && bytes < PACK_MAX / 2 && i < c.segs.length && !made.has(i)) return { next: run.last + 1 }
   const body = pack(recs)
   const p = { id: d.id, ver: d.contentVer || 0, voice: d.voice, first: run.first, last: run.first + recs.length - 1, bytes: body.length }
   const name = soundName(p)

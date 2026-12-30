@@ -336,7 +336,7 @@ async function healSilent(id) {
   const empty = [...set].filter(i => !(c.durs[i] > 0))
   if (!empty.length) return
   const recs = await db.getAudiosAt(id, empty)
-  const again = empty.filter((i, k) => recs[k]?.codec === 'none' && !recs[k].why)
+  const again = empty.filter((i, k) => recs[k]?.codec === 'none' && (!recs[k].why || recs[k].why.startsWith('Enter the address')))
   if (!again.length) return
   await db.delAudiosAt(id, again)
   for (const i of again) set.delete(i)
@@ -1083,6 +1083,8 @@ export async function boot() {
   void loadRimeVoices().catch(e => console.warn('Rime voice list not loaded:', e?.message || e))
   void chooseModel() // a key saved before a model was ever chosen for it (or on another device): mended here
   configureSync(syncHooks)
+  // the hidden preparing browser never opens a book, so it repairs the asked-for ones here
+  for (const d of library.get().docs) if (d.prepare > 0) void healSilent(d.id)
   startSoundShare({
     docs: () => library.get().docs.filter(inLibrary),
     loadDoc,
