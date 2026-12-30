@@ -466,8 +466,12 @@ if (globalThis.navigator?.locks && typeof addEventListener === 'function') {
 export function computerJob(d, c) {
   if (!computerVoice() || !d || !c || d.trial || !(d.status === 'voicing' || (d.status === 'ready' && d.prepare))) return null
   const made = voicedSet(d.id), n = c.segs.length, from = Math.min(d.pos || 0, n)
-  let left = 0, chars = 0
-  for (let i = from; i < n; i++) if (!made.has(i)) { left++; chars += c.segs[i].t.length }
+  // made on the computer and in their Drive, not on this device yet: it is downloaded, not work still to do
+  const packs = soundNames(SOUND).map(parseSound).filter(p => p.id === d.id && p.voice === d.voice && p.ver === (d.contentVer || 0))
+  const sent = new Set()
+  for (const p of packs) for (let i = p.first; i <= p.last; i++) sent.add(i)
+  let left = 0, chars = 0, coming = 0
+  for (let i = from; i < n; i++) if (!made.has(i)) { if (sent.has(i)) coming += c.segs[i].t.length; else { left++; chars += c.segs[i].t.length } }
   const here = !onPhone() && role !== 'viewer'
   const heard = Math.max(0, ...soundNames(SOUND).filter(k => parseSound(k).id === d.id).map(soundAt))
   const pace = docPace(d)
@@ -475,8 +479,9 @@ export function computerJob(d, c) {
   const unmade = x => { const set = voicedSet(x.id); for (let i = x.pos || 0; i < x.total; i++) if (!set.has(i)) return true; return false }
   const before = d.prepare > 0 && library.get().docs.find(x => x.id !== d.id && x.prepare > 0 && x.prepare < d.prepare && !x.archived && !x.finished && x.status === 'voicing' && computerVoiced(x) && unmade(x))
   return {
-    state: computerState({ prepare: d.prepare, left, heard, here, stuck: here && /^Couldn't reach/.test(d.stage || ''), queued: !!before, now: Date.now() }),
+    state: computerState({ prepare: d.prepare, left, coming, heard, here, stuck: here && /^Couldn't reach/.test(d.stage || ''), queued: !!before, now: Date.now() }),
     after: before?.title,
+    comingSecs: coming * secPerChar(d),
     here, share: n > from ? 1 - left / (n - from) : 1, aheadSecs: madeAhead(d, c, from).ahead,
     work: (chars * secPerChar(d)) / (computerVoiced(d) && pace.sure ? Math.max(0.1, pace.x) : COMPUTER_SPEED),
     replaces: !computerVoiced(d) && made.size > 0,

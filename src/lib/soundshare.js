@@ -11,6 +11,7 @@ const ROOM = 500_000_000 // the most this takes of their Drive: about 35 hours
 const KEEP_BEHIND = 20 // sentences kept behind the listener, for a skip back
 const SHORTEST_S = 60 // a shorter run waits for more, unless the book ends there
 const EVERY_MS = 30_000
+const AT_ONCE = 4 // packs fetched together: one by one, most of the time was waiting for Drive to answer
 
 let api = null // { docs(), loadDoc(id), made(id), arrived(id, idxs, recs), matches(doc, rec) } — library.js
 let running = false
@@ -24,6 +25,9 @@ export function startSoundShare(library) {
     if (++tick % 4 === 0 && document.visibilityState === 'hidden' && hosting()) await flush()
     void share()
   }, EVERY_MS)
+  // a phone fetches only while the app is open: it starts at once, not half a minute later
+  setTimeout(share, 4000)
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') setTimeout(share, 2000) })
 }
 
 export async function share() {
@@ -49,7 +53,10 @@ export async function share() {
       const c = await api.loadDoc(d.id)
       if (!c) continue
       const made = api.made(d.id)
-      for (const p of live.filter(p => p.last >= pos).sort((a, b) => a.first - b.first)) await take(d, p, made)
+      const line = live.filter(p => p.last >= pos).sort((a, b) => a.first - b.first) // nearest the listener first
+      const fetched = await Promise.allSettled(Array.from({ length: AT_ONCE }, async () => { for (let p; (p = line.shift());) await take(d, p, made) }))
+      const failed = fetched.find(r => r.status === 'rejected')
+      if (failed) throw failed.reason
       const covered = i => live.some(p => i >= p.first && i <= p.last)
       let from = Math.max(0, pos)
       while (used < ROOM) {

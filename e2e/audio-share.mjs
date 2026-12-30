@@ -80,6 +80,17 @@ try {
   await laptop.lib('m.share.share()')
   const packs = await laptop.lib(`m.sync.soundNames('file:snd:').length`)
   check('the laptop sends what it made', packs > 0, `${packs} pack(s), ${total} sentences`)
+  // the audio is in their Drive and the phone cannot fetch it yet: it says it is downloading, not "paused"
+  let blocked = 0
+  await phone.page.route(/alt=media/, r => { blocked++; return r.abort() })
+  await phone.lib('m.sync.flush()'); await phone.lib('m.share.share()')
+  check('while it downloads the phone says so, though the computer is done', blocked > 0 && (await state()) === 'coming', `${await state()}, ${blocked} blocked`)
+  await phone.lib(`(m.library.patch('${id}', { stage: 'Making the audio' }), 0)`)
+  await shot('2b-downloading')
+  const said = await phone.page.evaluate(() => document.body.innerText)
+  check('in words, on the card', /Downloading to this phone: about .* more of audio/.test(said))
+  await phone.page.unroute(/alt=media/)
+
   const got = await phone.until('the audio on the phone', async () => { await phone.lib('m.sync.flush()'); await phone.lib('m.share.share()'); return phone.lib(`m.db.db.audioKeys().then(k => k.filter(x => String(x).startsWith('${id}:')).length).then(n => n >= ${total} && n)`) })
   check('the phone plays what the laptop made', got >= total, `${got} of ${total} sentences`)
   check('the phone never asks the laptop-only voice', fromPhone === 0, `${fromPhone} requests`)

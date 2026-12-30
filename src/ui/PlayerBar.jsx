@@ -9,6 +9,7 @@ import { player, toggle, nextSentence, prevSentence, setRate, hearRate, setSleep
 import { speedLabel } from '../lib/speed.js'
 import { waitWords } from '../lib/readiness-math.js'
 import { SpeedSlider } from './SpeedSlider.jsx'
+import { comingWords } from './ComputerCard.jsx'
 import { askNotify, notifyAsked } from '../lib/ready.js'
 import { activeEngine, useHeardVoice } from '../lib/engine.js'
 import { engine, voiceWait } from '../lib/tts.js'
@@ -75,7 +76,8 @@ export function PlayerBar({ wide, full }) {
   // the same words as the card on the book (ComputerCard.jsx): in Pages view the card is scrolled away
   const job = !sys && c ? computerJob(d, c) : null
   const state = job && { working: 'Your computer is working', queued: 'Waiting its turn', asked: 'Asked your computer', paused: 'Paused: computer not running', ready: 'Whole book ready' }[job.state]
-  const status = [state, readyLine].filter(Boolean).join(' · ') || null
+  const coming = comingWords(job)?.short // said first: it is what this device is doing
+  const status = [coming || state, readyLine].filter(Boolean).join(' · ') || null
   const offer = (job?.state === 'ask' || job?.state === 'off') && (
     <button type="button" data-press="" onClick={() => { if (!notifyAsked()) askNotify(); prepareOnComputer(d.id).catch(e => toast(e.message)) }}
       style={{ border: `1px solid ${T.border}`, borderRadius: T.r.pill, background: T.surface, color: T.text, fontFamily: T.font, fontSize: 12, fontWeight: 600, padding: '6px 12px', cursor: 'pointer' }}>Prepare whole book</button>
