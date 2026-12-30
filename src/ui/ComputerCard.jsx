@@ -1,0 +1,42 @@
+import { useEffect, useState } from 'react'
+import { T } from '../theme.js'
+import { useStore } from '../lib/store.js'
+import { settings } from '../lib/settings.js'
+import { toast } from '../lib/nav.js'
+import { computerJob, prepareOnComputer, stopPreparing } from '../lib/library.js'
+import { askNotify, notifyAsked } from '../lib/ready.js'
+import { waitWords } from '../lib/readiness-math.js'
+import { Button, Progress } from './kit.jsx'
+
+const WORDS = {
+  ask: ['Make the whole audio now?'],
+  ready: ['✓ Ready to listen', 'The rest of this book is made. Your computer can be off.'],
+  working: ['● Your computer is working'],
+  asked: ['Asked your computer', 'It starts within a few minutes if your computer is on.'],
+  paused: ['Paused: your computer is not running', 'Nothing is broken. It carries on when your computer is on.'],
+}
+
+// The one place a book says whether its audio is being made on the customer's computer (computer.js).
+export function ComputerCard({ d, doc }) {
+  useStore(settings, s => s.voiceBase + s.voiceNames)
+  const [, tick] = useState(0)
+  useEffect(() => { const t = setInterval(() => tick(n => n + 1), 30_000); return () => clearInterval(t) }, [])
+  const job = computerJob(d, doc)
+  if (!job) return null
+  const prepare = () => { if (!notifyAsked()) askNotify(); return prepareOnComputer(d.id).catch(e => toast(e.message)) }
+  if (job.state === 'off') return <div style={{ marginBottom: 32 }}><Button onClick={prepare}>Prepare whole book on my computer</Button></div>
+  const [head, said] = WORDS[job.state]
+  const line = job.state === 'ask' ? `Your computer makes it: ${waitWords(job.work)} of its time. Then listen anywhere, even with it off.`
+    : job.state === 'working' ? `Work left: ${waitWords(job.work)}. ${job.aheadSecs >= 60 ? `Ready to play now: ${waitWords(job.aheadSecs)}.` : 'The first minutes are being made.'}`
+    : job.state === 'paused' && job.here ? 'The voice on this computer is not answering. Restart the computer and it carries on.'
+    : said
+  return (
+    <div data-rise="0" role="status" style={{ padding: 18, borderRadius: T.r.lg, border: `1px solid ${job.state === 'paused' ? T.danger : T.border}`, background: T.surface, display: 'grid', gap: 12, marginBottom: 32 }}>
+      <div style={{ fontSize: 16, fontWeight: 700 }}>{head}</div>
+      {(job.state === 'working' || job.state === 'paused') && <Progress value={job.share} />}
+      <div style={{ fontSize: 13, color: T.sub, lineHeight: 1.5 }}>{line}{job.state === 'ask' && job.replaces ? ' This replaces the audio already made for this book.' : ''}</div>
+      {job.state === 'ask' && <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}><Button kind="primary" onClick={prepare}>Prepare whole book</Button><Button onClick={() => stopPreparing(d.id)}>Not now</Button></div>}
+      {(job.state === 'working' || job.state === 'paused' || job.state === 'asked') && <div><Button onClick={() => stopPreparing(d.id)}>Stop preparing</Button></div>}
+    </div>
+  )
+}

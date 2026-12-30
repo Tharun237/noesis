@@ -22,6 +22,7 @@ import { activeEngine, hasSystemVoice, useHeardVoice } from '../lib/engine.js'
 import { engine, loadEngine, voiceWait } from '../lib/tts.js'
 import { waitWords, LONG_WAIT_S } from '../lib/readiness-math.js'
 import { askNotify, notifyAsked } from '../lib/ready.js'
+import { ComputerCard } from './ComputerCard.jsx'
 import { VISUAL_KINDS } from '../lib/text.js'
 import { useLitWord } from './litword.js'
 import { Spoken } from './Spoken.jsx'
@@ -462,7 +463,8 @@ export function Reader({ wide }) {
             )}
 
             {view === 'text' && <DocInsight d={d} />}
-            {d.status !== 'ready' && <Preparing d={d} doc={doc} pos={active >= 0 ? active : d.pos || 0} />}
+            <ComputerCard d={d} doc={doc} />
+            {d.status !== 'ready' && !(d.prepare > 0) && <Preparing d={d} doc={doc} pos={active >= 0 ? active : d.pos || 0} />}
             {view === 'text' && <WelcomeBack key={d.id} d={d} onRecap={() => quick('recap')} />}
             {view === 'text' && (d.note || (d.scanned && !d.ai)) && <DocNote d={d} />}
             {pdfFail && (

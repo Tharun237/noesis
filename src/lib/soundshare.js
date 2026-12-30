@@ -3,7 +3,7 @@
 // made of such a book, from where the customer is, to their own Drive; the others take it; what has been
 // listened to is removed. Every device does the same: whichever has audio the folder lacks sends it.
 import { db } from './db.js'
-import { signedIn, soundNames, soundAt, putSound, getSound, dropSound } from './sync.js'
+import { signedIn, flush, hosting, soundNames, soundAt, putSound, getSound, dropSound } from './sync.js'
 import { SOUND, PACK_MAX, soundName, parseSound, pack, unpack, recBytes, nextRun } from './soundpack.js'
 
 const SHARED = /^(oa|rm):/
@@ -18,7 +18,12 @@ let running = false
 export function startSoundShare(library) {
   if (api) return
   api = library
-  setInterval(() => void share(), EVERY_MS)
+  let tick = 0
+  setInterval(async () => {
+    // minimised, sync does not look by itself, and a request from the phone must still arrive
+    if (++tick % 4 === 0 && document.visibilityState === 'hidden' && hosting()) await flush()
+    void share()
+  }, EVERY_MS)
 }
 
 export async function share() {
@@ -40,7 +45,7 @@ export async function share() {
         if (wanted && p.voice === d.voice && p.ver === (d.contentVer || 0) && p.last >= pos - KEEP_BEHIND) live.push(p)
         else { await dropSound(p.name); used -= p.bytes }
       }
-      if (!wanted || !(d.lastPlayed || live.length)) continue
+      if (!wanted || !(d.lastPlayed || d.prepare || live.length)) continue
       const c = await api.loadDoc(d.id)
       if (!c) continue
       const made = api.made(d.id)

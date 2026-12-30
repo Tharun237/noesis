@@ -57,7 +57,10 @@ function playFailed(e) {
 
 const system = () => activeEngine() === 'system' || builtInOnly(getDoc(player.get().id))
 
-setPriority(() => { const p = player.get(); return p.id ? { id: p.id, i: p.i } : null })
+setPriority(() => { const p = player.get(); return p.id ? { id: p.id, i: p.i, playing: p.playing } : null })
+// pressing Play asks for audio that is only made on demand (a voice on this computer)
+let wasPlaying = false
+player.sub(() => { const now = player.get().playing; if (now !== wasPlaying) { wasPlaying = now; if (now) kickVoice() } })
 
 const revoke = x => x?.url && URL.revokeObjectURL(x.url)
 const covers = (st, id, i) => !!st && st.id === id && i >= st.from && i < st.to
@@ -117,7 +120,7 @@ function track(withTime) {
     }
     player.set({ i, t: t - current.starts[k], word: 0 })
     savePosition()
-    if (isMeteredVoice(getDoc(p.id)?.voice)) kickVoice() // made as you listen: the lead is topped up as it is used
+    if (isMeteredVoice(getDoc(p.id)?.voice) || getDoc(p.id)?.voice?.startsWith('oa:')) kickVoice() // made as you listen: the lead is topped up as it is used
   } else if (withTime) player.set({ t: t - current.starts[k] })
 }
 

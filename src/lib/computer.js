@@ -1,0 +1,20 @@
+// Preparing a whole book on the customer's own computer (Tharun, 30 December 2026). A voice that runs there is
+// slow, so nothing is made with it unless asked: the Prepare button on a book (here or on the phone), or Play on
+// the computer itself. And the listener is always told which it is (working, not running, ready): silence with
+// no reason reads as "it is broken".
+export const isLocalAddress = base => /^https?:\/\/(localhost|127\.|\[::1\])/i.test(String(base || '').trim())
+export const onPhone = () => /Android|iPhone|iPad/i.test(globalThis.navigator?.userAgent || '')
+export const QUIET_MS = 15 * 60_000 // a computer not heard from for this long is taken to be off
+
+// → 'ask' | 'off' | 'ready' | 'working' | 'asked' | 'paused'
+// prepare: when it was asked for (0 = "Not now", undefined = never asked). left: sentences still to make from the
+// listener's place. heard: when the computer last sent audio. here: this device is the computer; stuck: its voice
+// is not answering.
+export function computerState({ prepare, left, heard = 0, here, stuck, now }) {
+  if (!left) return 'ready'
+  if (prepare === undefined) return 'ask'
+  if (!prepare) return 'off'
+  if (here) return stuck ? 'paused' : 'working'
+  if (heard && now - heard < QUIET_MS) return 'working'
+  return now - prepare < QUIET_MS ? 'asked' : 'paused'
+}

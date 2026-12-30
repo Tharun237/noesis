@@ -1,7 +1,7 @@
 // "Your document is ready": a toast with Play, plus a system notification when the app is in the
 // background (like Paper2Audio's "Notify me"). Ready = it can play to the end without stalling:
 //   built-in voice → the text is prepared;  natural voice → the readiness gate opens from the listening position.
-import { library, loadDoc, readiness, onSegment } from './library.js'
+import { library, loadDoc, readiness, onSegment, computerJob } from './library.js'
 import { activeEngine } from './engine.js'
 import { ui, go, toast } from './nav.js'
 
@@ -37,7 +37,17 @@ library.sub(() => {
     else if (waiting.has(d.id) && (activeEngine() === 'system' || d.status !== 'voicing')) check(d)
   }
 })
-onSegment(id => { const d = library.get().docs.find(x => x.id === id); if (d) check(d) })
+onSegment(id => { const d = library.get().docs.find(x => x.id === id); if (d) { check(d); void prepared(d) } })
+
+// A book prepared on the computer: said once, on each device, when all of it is there.
+async function prepared(d) {
+  const key = 'noesis.told.' + d.id
+  if (!(d.prepare > 0) || localStorage.getItem(key) === String(d.prepare)) return
+  const job = computerJob(d, await loadDoc(d.id))
+  if (job?.state !== 'ready' || localStorage.getItem(key) === String(d.prepare)) return
+  localStorage.setItem(key, d.prepare)
+  announce(d)
+}
 
 // Tapping the notification (handled in public/notify-sw.js) opens the document.
 navigator.serviceWorker?.addEventListener('message', e => { if (e.data?.open) go('reader', e.data.open) })

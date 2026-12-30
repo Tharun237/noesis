@@ -252,7 +252,7 @@ export async function flush() {
     urgent = false
     syncState.set({ status: 'syncing' })
     try {
-      const leaving = document.visibilityState === 'hidden'
+      const leaving = document.visibilityState === 'hidden' && !hooks?.hosts?.() // a computer that makes audio looks even when minimised
       if (!leaving) await pull()
       await push(leaving)
       await persist()
@@ -324,6 +324,7 @@ export async function downloadOriginal(id, type, onBytes) {
   }
 }
 export const signedIn = () => !!uid
+export const hosting = () => !!hooks?.hosts?.()
 
 // Packs of prepared audio (soundshare.js): files of their own beside the records, never read on a round.
 export const soundNames = prefix => Object.keys(ids).filter(k => k.startsWith(prefix))

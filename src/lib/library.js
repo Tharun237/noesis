@@ -10,7 +10,7 @@ import { runsFor, runVerdict, runChars, ceilingOf, tooLong, took, fitsPace, lear
 import { toListeningAsync, pause, cleanText } from './text.js'
 import { takeRefs, withoutEmptyRefHeading } from './citations.js'
 import { isVoice, fromKokoro, defaultVoiceFor, VOICES } from './voices.js'
-import { isCloudVoice, isMeteredVoice, RIME_MAX_CHARS, cloudVoiceInfo, loadCloudVoices, loadRimeVoices, speaksAnyLanguage, resetNvidiaCooldown } from './cloudvoice.js'
+import { isCloudVoice, isMeteredVoice, RIME_MAX_CHARS, cloudVoiceInfo, loadCloudVoices, loadRimeVoices, speaksAnyLanguage, resetNvidiaCooldown, parseVoiceNames } from './cloudvoice.js'
 import { LANGS, detectLang, isEnglish } from './lang.js'
 import { activeEngine, hasSystemVoice } from './engine.js'
 import { waitSeconds } from './readiness-math.js'
@@ -22,8 +22,10 @@ import { carrier } from './carry.js'
 import { mergeMarks, sameMarks, carryMarks } from './marks.js'
 import { prefsSnapshot, applyPrefs, quietly, offerPrefs, FOLLOW } from './prefs.js'
 import { muxOggOpus, unpackPackets, wav } from './audio-format.js'
-import { touch, touchAfter, configureSync, startSync, downloadContent, downloadOriginal, account, deviceName } from './sync.js'
+import { touch, touchAfter, configureSync, startSync, downloadContent, downloadOriginal, account, deviceName, soundNames, soundAt } from './sync.js'
 import { startSoundShare } from './soundshare.js'
+import { computerState, isLocalAddress, onPhone } from './computer.js'
+import { SOUND, parseSound } from './soundpack.js'
 
 // Document lifecycle: queued → reading → narrating (AI only) → voicing → ready  (or error)
 // Two independent loops: PREP (parse + optional Gemini) and VOICE (on-device TTS, one sentence at a time),
@@ -55,7 +57,7 @@ const voicedSet = id => voiced.get(id) ?? voiced.set(id, new Set()).get(id)
 export const isVoiced = (id, i) => voicedSet(id).has(i)
 
 // What syncs between devices. Everything else on a doc (status, voicing progress, errors) is per-device.
-const META_FIELDS = ['title', 'author', 'kind', 'url', 'createdAt', 'mode', 'ai', 'voice', 'lang', 'archived', 'collections', 'cover', 'renamed', 'contentVer', 'parts', 'target', 'from', 'part', 'spc', 'src']
+const META_FIELDS = ['title', 'author', 'kind', 'url', 'createdAt', 'mode', 'ai', 'voice', 'lang', 'archived', 'collections', 'cover', 'renamed', 'contentVer', 'parts', 'target', 'from', 'part', 'spc', 'src', 'prepare']
 
 // A book being tried from the Books tab (books.js): played and kept on this device, but not in the library. It is
 // left out of every list, count and summary of the library, and never sent to the customer's Drive, until it is
@@ -435,9 +437,40 @@ const laterOf = id => holdOf(later, id)?.until || 0
 const needKey = new Map() // id → { voice, words }: the words the book shows
 // A voice served by the customer's own computer (localhost) cannot be asked from their phone: nothing is made
 // there, and what the computer made arrives through their Drive (soundshare.js).
-const madeOnComputer = d => String(d?.voice).startsWith('oa:') && /^https?:\/\/(localhost|127\.|\[::1\])/i.test(String(settings.get().voiceBase || '').trim()) &&
-  /Android|iPhone|iPad/i.test(globalThis.navigator?.userAgent || '')
-const ON_COMPUTER = 'Made on your computer. Keep Noesis open there.'
+const computerVoiced = d => String(d?.voice).startsWith('oa:') && isLocalAddress(settings.get().voiceBase)
+const madeOnComputer = d => computerVoiced(d) && onPhone()
+const ON_COMPUTER = 'Waiting for your computer. Nothing is broken.'
+// The voice a book is prepared in: the one it has if that is already the computer's, else the livelier one.
+const computerVoice = () => {
+  const names = isLocalAddress(settings.get().voiceBase) ? parseVoiceNames(settings.get().voiceNames || '') : []
+  return names.length ? 'oa:' + (names.includes('expressive') ? 'expressive' : names[0]) : null
+}
+// ponytail: the speed measured on Tharun's laptop (30 December 2026), used until this device has its own measure
+const COMPUTER_SPEED = 0.7
+// What the card on a book says (computer.js). null: there is no computer voice, or nothing to say.
+export function computerJob(d, c) {
+  if (!computerVoice() || !d || !c || d.trial || !(d.status === 'voicing' || (d.status === 'ready' && d.prepare))) return null
+  const made = voicedSet(d.id), n = c.segs.length, from = Math.min(d.pos || 0, n)
+  let left = 0, chars = 0
+  for (let i = from; i < n; i++) if (!made.has(i)) { left++; chars += c.segs[i].t.length }
+  const here = !onPhone()
+  const heard = Math.max(0, ...soundNames(SOUND).filter(k => parseSound(k).id === d.id).map(soundAt))
+  const pace = docPace(d)
+  return {
+    state: computerState({ prepare: d.prepare, left, heard, here, stuck: here && /^Couldn't reach/.test(d.stage || ''), now: Date.now() }),
+    here, share: n > from ? 1 - left / (n - from) : 1, aheadSecs: madeAhead(d, c, from).ahead,
+    work: (chars * secPerChar(d)) / (computerVoiced(d) && pace.sure ? Math.max(0.1, pace.x) : COMPUTER_SPEED),
+    replaces: !computerVoiced(d) && made.size > 0,
+  }
+}
+export async function prepareOnComputer(id) {
+  const voice = computerVoice(), d = getDoc(id)
+  if (!voice || !d) throw new Error('Set up your computer voice in Settings first.')
+  if (!computerVoiced(d)) await changeVoice(id, voice)
+  patch(id, { prepare: Date.now() })
+  kickVoice()
+}
+export const stopPreparing = id => patch(id, { prepare: 0 })
 // what the reader says instead of "Making the audio"
 export const keyWaitOf = id => holdOf(needKey, id)?.words || (madeOnComputer(getDoc(id)) && !isVoiced(id, getDoc(id).pos || 0) ? ON_COMPUTER : null)
 let keyWas = ''
@@ -493,15 +526,19 @@ async function nextVoiceJob(service) {
       if (d.stage !== AS_YOU_LISTEN) patch(d.id, { stage: AS_YOU_LISTEN })
       continue
     }
+    const onlyAsked = computerVoiced(d)
+    if (onlyAsked && !(d.prepare > 0) && !(d.id === p?.id && p.playing)) continue
     const c = await loadDoc(d.id)
     if (!c) continue
     const set = voicedSet(d.id)
     const n = c.segs.length
     const from = d.id === p?.id ? p.i : d.pos || 0
-    for (let k = 0; k < n; k++) {
+    // a slow voice never wraps round to make what was already passed
+    for (let k = 0; k < (onlyAsked ? n - from : n); k++) {
       const i = (from + k) % n
       if (!set.has(i)) return { id: d.id, i }
     }
+    if (onlyAsked && set.size < n) continue
     patch(d.id, { status: 'ready', stage: 'Ready', done: n })
   }
   return null
@@ -1170,6 +1207,7 @@ export function fetchOriginal(id) {
 }
 
 const syncHooks = {
+  hosts: () => !onPhone() && isLocalAddress(settings.get().voiceBase),
   knows: FOLLOW.join(), // the settings this version can take in (sync.js)
   // the files to send, the book being listened to first
   originals: async () => [...library.get().docs].filter(d => inLibrary(d) && d.kind === 'pdf' && !d.from && !d.deleted).sort((a, b) => (b.lastPlayed || 0) - (a.lastPlayed || 0)).map(d => d.id),
